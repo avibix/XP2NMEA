@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">XP2NMEA</string>
+    <string name="invalid_endpoint">Enter a PC IPv4 address and a port from 1 to 65535.</string>
+</resources>

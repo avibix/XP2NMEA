@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.NMEA" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0B111A</item>
+        <item name="android:colorAccent">#50E3C2</item>
+        <item name="android:fontFamily">sans</item>
+        <item name="android:windowSplashScreenBackground">#0B111A</item>
+    </style>
+</resources>
