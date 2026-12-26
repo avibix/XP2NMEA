@@ -34,13 +34,6 @@ enter IP and port → Save. Then GLONASS / GPS → ⋮ → Map view → Connect 
 In 7.4, back up your settings and disable automatic external GPS connection to avoid
 freezes when no source is available.
 
-**GPS Connector:** GNSS Input → Select NMEA input source → TCP/IP → enter the PC's
-IPv4 address and port separately. Start reception and look for `$GPRMC` and `$GPGGA` in
-**Terminal**. The [developer](https://pilablu.de/apps/gps-connector/) lists TCP/IP as a PRO feature.
-A license warning alone does not establish whether a connection reached the plugin.
-For Android mock locations, select GPS Connector in Developer Options and enable Mock location
-in the app. Disable it after flying.
-
 ### Checks and troubleshooting
 
 On Windows, start X-Plane, then run this in PowerShell from the X-Plane 12 root directory:
