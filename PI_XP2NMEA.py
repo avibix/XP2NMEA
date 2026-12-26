@@ -2,17 +2,23 @@
 import math
 import socket
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from XPPython3 import xp
 
-VERSION = "2.0.0-alpha.1"
+VERSION = "2.0.0-alpha.2"
 PORT = 10110
 INTERVAL = 0.1
 MAX_CLIENTS = 8
 WRITE_TIMEOUT = 5.0
 POSITION = "sim/flightmodel/position/"
 FIELDS = ("latitude", "longitude", "elevation", "groundspeed", "hpath", "true_psi")
+
+
+def log(message):
+    xp.log(f"XP2NMEA {message}")
+    xp.log()  # Flush connection events for live inspection in XPPython3Log.txt.
 
 
 def sentence(body):
@@ -73,52 +79,75 @@ def local_ip():
     return "LAN IP"
 
 
+@dataclass
+class Client:
+    peer: str
+    tail: bytes = b""
+    deadline: float = 0.0
+    sent: int = 0
+
+
 class Server:
     def __init__(self, port, host=""):
-        self.clients = {}  # socket -> (unsent tail, write deadline)
+        self.clients = {}
+        self.last_peer = None
         self.ip = local_ip()
         self.listener = socket.create_server((host, port), backlog=MAX_CLIENTS)
         self.listener.setblocking(False)
 
     def accept_client(self):
         try:
-            client, _ = self.listener.accept()
-        except (BlockingIOError, ConnectionError):
+            client, (ip, port) = self.listener.accept()
+        except BlockingIOError:
             return
+        except ConnectionError as error:
+            log(f"Accept failed: {error}")
+            return
+        peer = f"{ip}:{port}"
         if len(self.clients) >= MAX_CLIENTS:
             client.close()
+            log(f"Rejected {peer}: client limit")
             return
         try:
             client.setblocking(False)
-            self.ip = client.getsockname()[0]
-        except OSError:
+            local = client.getsockname()[0]
+        except OSError as error:
             client.close()
+            log(f"Rejected {peer}: {error}")
             return
-        self.clients[client] = (b"", None)
+        if not local.startswith("127."):
+            self.ip = local
+        self.last_peer = ip
+        self.clients[client] = Client(peer)
+        log(f"Connected {peer} -> {local}")
 
     def broadcast(self, data):
         # One write per client per tick. Never queue a history of positions.
         now = time.monotonic()
-        for client, (tail, deadline) in list(self.clients.items()):
-            packet = tail or data
-            deadline = deadline or now + WRITE_TIMEOUT
+        for client, state in list(self.clients.items()):
+            packet = state.tail or data
+            deadline = state.deadline or now + WRITE_TIMEOUT
             try:
                 if now >= deadline:
-                    raise TimeoutError
+                    raise TimeoutError("write timeout")
                 if not packet:
                     continue
                 sent = client.send(packet)
                 if not sent:
-                    raise ConnectionError
+                    raise ConnectionError("zero-byte write")
             except BlockingIOError:
                 # Drop unstarted updates, but finish a partially sent one.
-                self.clients[client] = (tail, deadline)
-            except OSError:
+                state.deadline = deadline
+            except OSError as error:
                 client.close()
                 del self.clients[client]
+                log(f"Disconnected {state.peer}: {error}; TX {state.sent} bytes")
             else:
-                rest = packet[sent:]
-                self.clients[client] = (rest, deadline if rest else None)
+                if not state.sent:
+                    log(f"First TX to {state.peer}: {sent} bytes")
+                state.sent += sent
+                state.tail = packet[sent:]
+                state.deadline = deadline if state.tail else 0.0
 
     def close(self):
         self.listener.close()
@@ -130,7 +159,7 @@ class Server:
 class PythonInterface:
     def XPluginStart(self):
         self.server = self.loop = self.menu = self.root_item = None
-        xp.log(f"XP2NMEA {VERSION}")
+        log(VERSION)
         return "XP2NMEA", "avibix.xp2nmea", "Stream simulated GPS over TCP"
 
     def XPluginEnable(self):
@@ -138,7 +167,7 @@ class PythonInterface:
         self.refs["paused"] = xp.findDataRef("sim/time/paused")
         for key, ref in self.refs.items():
             if ref is None:
-                xp.log(f"Missing DataRef: {key}")
+                log(f"Missing DataRef: {key}")
                 return 0
         try:
             self.parent = xp.findPluginsMenu()
@@ -159,7 +188,7 @@ class PythonInterface:
             self.start_server()
         except Exception as error:
             self.XPluginDisable()
-            xp.log(f"Enable failed: {error}")
+            log(f"Enable failed: {error}")
             return 0
         return 1
 
@@ -179,6 +208,7 @@ class PythonInterface:
             self.stop_server(f"TCP {PORT}: {error}")
             return
         self.last_status = self.fix = None
+        log(f"Listening on 0.0.0.0:{PORT}; suggested IP {self.server.ip}")
         self.update_status()
         xp.setMenuItemName(self.menu, self.action, "Stop server")
         xp.scheduleFlightLoop(self.loop, INTERVAL)
@@ -187,12 +217,17 @@ class PythonInterface:
         if self.server:
             self.server.close()
             self.server = None
-        xp.log(message)
+        log(message)
         xp.setMenuItemName(self.menu, self.status, message)
         xp.setMenuItemName(self.menu, self.action, "Start server")
 
     def update_status(self, suffix=""):
-        status = f"TCP {self.server.ip}:{PORT} | Clients: {len(self.server.clients)}{suffix}"
+        server = self.server
+        if not server.clients and server.last_peer:
+            suffix = f" | Last: {server.last_peer}"
+        elif not suffix and any(state.sent for state in server.clients.values()):
+            suffix = " | TX"
+        status = f"TCP {server.ip}:{PORT} | Clients: {len(server.clients)}{suffix}"
         if status != self.last_status:
             xp.setMenuItemName(self.menu, self.status, status)
             self.last_status = status

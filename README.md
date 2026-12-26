@@ -1,4 +1,4 @@
-# XP2NMEA 2.0.0-alpha.1 — X-Plane 12
+# XP2NMEA 2.0.0-alpha.2 — X-Plane 12
 
 [Русский](#установка) · [English](#installation)
 
@@ -22,19 +22,37 @@
    До первого подключения плагин предлагает адрес по таблице маршрутизации. При VPN,
    нескольких сетевых картах или надписи **LAN IP** проверьте IPv4 в настройках сети
    компьютера. После подключения меню показывает адрес компьютера, по которому к нему
-   подключился последний клиент.
+   подключился последний сетевой клиент. Проверка через 127.0.0.1 не меняет этот адрес.
 
 **Пронебо:** Настройки → Настройки ГЛОНАСС / GPS → Внешний GPS и бародатчик →
 TCP/UDP IP и порт → Сохранить. Затем ГЛОНАСС / GPS → ⋮ → Вид карты →
 Подключить GPS → UDP/TCP GPS. В версии 7.4 отключите автоподключение к внешнему GPS:
 без источника приложение может зависнуть. Сделайте резервную копию настроек.
 
-**GPS Connector:** GNSS Input → Select NMEA input source → TCP/IP. Сохраните адрес и порт.
+**GPS Connector:** GNSS Input → Select NMEA input source → TCP/IP. Сохраните IPv4
+компьютера и порт в отдельных полях, запустите приём и проверьте **Terminal**:
+должны приходить строки `$GPRMC` и `$GPGGA`. [Разработчик](https://pilablu.de/apps/gps-connector/)
+относит TCP/IP к функциям PRO. Само предупреждение о лицензии не показывает, дошло ли подключение.
 Для подмены местоположения выберите GPS Connector в настройках разработчика Android
-и включите Mock location в приложении. После полёта отключите подмену. Доступность
-TCP/IP может зависеть от лицензии приложения.
+и включите Mock location в приложении. После полёта отключите подмену.
 
 ### Проверка и диагностика
+
+В Windows откройте PowerShell в корне X-Plane 12 **после запуска симулятора**:
+
+```powershell
+Get-Content .\XPPython3Log.txt -Tail 100 -Wait | Select-String 'XP2NMEA'
+```
+
+Повторите подключение и сравните IP клиента с Wi-Fi-адресом телефона. Для выхода нажмите Ctrl+C.
+Плагин пишет события соединений, а не поток координат.
+
+| Событие | Что проверять |
+|---|---|
+| `Listening`, но нет `Connected` с адресом телефона | Проверьте адрес ПК, порт, источник TCP/IP, VPN, гостевой Wi-Fi и изоляцию клиентов. Попробуйте другой TCP-клиент на том же телефоне. |
+| `Connected` → `First TX` | ОС приняла первую порцию данных для отправки. Проверьте Terminal в GPS Connector. Это ещё не подтверждает разбор NMEA. |
+| `Disconnected` или `Rejected` | См. причину в той же строке. Когда клиентов нет, **Last** в меню показывает IP последнего подключавшегося клиента с момента запуска сервера. |
+| В Terminal есть NMEA, но координаты не попадают в другие приложения | Проверьте GPS-фикс в самом GPS Connector, затем настройки Mock location в Android. |
 
 - **Clients** показывает число подключений, а не подтверждение приёма GPS. Сверьте
   стоянку на карте и убедитесь, что при рулении координаты меняются.
@@ -51,7 +69,7 @@ TCP/IP может зависеть от лицензии приложения.
 ## Installation
 
 X-Plane 12 only. This plugin streams simulated NMEA 0183 data over TCP.
-This alpha has not yet been verified in X-Plane or with either mobile app.
+End-to-end compatibility with the mobile apps is still under test.
 
 1. Install [XPPython3 4.8.0](https://xppython3.readthedocs.io/en/latest/usage/installation_plugin.html).
    Python 3.12 is bundled. No FlyWithLua or separate executable is required. When upgrading,
@@ -62,18 +80,37 @@ This alpha has not yet been verified in X-Plane or with either mobile app.
    The server starts automatically. Connect your phone to the same LAN and enter
    the computer's LAN IPv4 address and TCP port **10110**. Initially the address is a routing
    estimate. With a VPN, multiple interfaces or a **LAN IP** placeholder, check your network
-   settings. Once connected, the menu shows the local address used by the latest client.
+   settings. Once connected, the menu shows the local address used by the latest non-loopback client.
 
 **Pronebo:** Settings → GLONASS / GPS Settings → External GPS and baro sensor →
 enter IP and port → Save. Then GLONASS / GPS → ⋮ → Map view → Connect GPS → UDP/TCP GPS.
 In 7.4, back up your settings and disable automatic external GPS connection to avoid
 freezes when no source is available.
 
-**GPS Connector:** GNSS Input → Select NMEA input source → TCP/IP → enter address and port.
+**GPS Connector:** GNSS Input → Select NMEA input source → TCP/IP → enter the PC's
+IPv4 address and port separately. Start reception and look for `$GPRMC` and `$GPGGA` in
+**Terminal**. The [developer](https://pilablu.de/apps/gps-connector/) lists TCP/IP as a PRO feature.
+A license warning alone does not establish whether a connection reached the plugin.
 For Android mock locations, select GPS Connector in Developer Options and enable Mock location
-in the app. Disable it after flying. TCP/IP may require a license.
+in the app. Disable it after flying.
 
 ### Checks and troubleshooting
+
+On Windows, start X-Plane, then run this in PowerShell from the X-Plane 12 root directory:
+
+```powershell
+Get-Content .\XPPython3Log.txt -Tail 100 -Wait | Select-String 'XP2NMEA'
+```
+
+Reconnect and match the client IP to the phone's Wi-Fi address. Ctrl+C stops monitoring.
+The plugin logs connection events, not coordinates.
+
+| Event | Next check |
+|---|---|
+| `Listening` but no `Connected` from the phone | Verify PC address, port, TCP/IP input, VPN, guest Wi-Fi and client isolation. Try another TCP client on the same phone. |
+| `Connected` → `First TX` | The OS accepted the first bytes for transmission. Check Terminal in GPS Connector; a write does not prove NMEA parsing. |
+| `Disconnected` or `Rejected` | See the reason on that line. With no clients, **Last** shows the last accepted IP since server start. |
+| Terminal shows NMEA but other apps receive no location | Check the GPS fix in GPS Connector, then Android mock location settings. |
 
 - **Clients** counts TCP connections, not successful GPS fixes. Check the parking position
   and watch the aircraft move on the map while taxiing.

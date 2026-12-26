@@ -75,7 +75,7 @@ class ServerTests(unittest.TestCase):
 
     def test_partial_write_and_temporary_block(self):
         client = Mock()
-        self.server.clients[client] = (b"", None)
+        self.server.clients[client] = plugin.Client("slow")
         client.send.side_effect = [BlockingIOError, 2, BlockingIOError, 2, 4]
         for data in (b"drop", b"abcd", b"skip", b"skip", b"live"):
             self.server.broadcast(data)
@@ -88,7 +88,7 @@ class ServerTests(unittest.TestCase):
         slow, failed = Mock(), Mock()
         slow.send.side_effect = BlockingIOError
         failed.send.side_effect = BrokenPipeError
-        self.server.clients.update({slow: (b"", None), failed: (b"", None)})
+        self.server.clients.update({slow: plugin.Client("slow"), failed: plugin.Client("failed")})
         with patch.object(plugin.time, "monotonic", side_effect=[1, 1 + plugin.WRITE_TIMEOUT]):
             self.server.broadcast(b"a")
             slow.close.assert_not_called()
@@ -221,3 +221,23 @@ class LifecycleTests(unittest.TestCase):
                 self.assertIn(b"1000.0000,N", read_fix())
         self.xp.getDatai.assert_called_with("sim/time/paused")
         self.xp.getDataf.assert_any_call("sim/flightmodel/position/true_psi")
+
+    def test_short_connection_leaves_diagnostics(self):
+        self.assertEqual(self.p.XPluginEnable(), 1)
+        server = self.p.server
+        server.ip = "192.168.0.10"
+        with socket.create_connection(server.listener.getsockname(), 1) as client:
+            self.assertTrue(select.select([server.listener], [], [], 1)[0])
+            self.tick()
+            self.tick()
+            self.assertIn("Clients: 1 | TX", self.p.last_status)
+            self.assertEqual(server.ip, "192.168.0.10")
+            # Simulate a write failure on the next tick.
+            next(iter(server.clients)).close()
+            self.tick()
+        self.assertIn("Clients: 0 | Last: 127.0.0.1", self.p.last_status)
+        events = [entry.args[0] for entry in self.xp.log.call_args_list if entry.args]
+        self.assertTrue(any("Connected 127.0.0.1:" in e for e in events))
+        self.assertEqual(sum("First TX" in e for e in events), 1)
+        self.assertTrue(any("Disconnected 127.0.0.1:" in e and "bytes" in e for e in events))
+        self.assertFalse(any("$GPRMC" in e for e in events))
