@@ -176,7 +176,8 @@ class Dashboard(private val context: Context) {
 class DiagnosticsView(context: Context) {
     val root = context.column().apply { pad(20, 4) }
     private val fields = listOf("TCP / fix", "Last fix UTC", "Valid fixes", "Checksum / line errors",
-        "Mock location", "GPS altitude (MSL)", "GPS altitude (WGS84)", "Published", "Longest gap").map { root.detail(it) }
+        "Mock location", "GPS satellites", "GPS altitude (MSL)", "GPS altitude (WGS84)",
+        "Published", "Longest gap").map { root.detail(it) }
     private val events = root.run { section("SESSION EVENTS"); put(context.label(size = 13, mono = true)) }
     private val lines = root.run { section("RECENT NMEA"); put(context.label(size = 12, mono = true), top = 4) }
     private val stamp = java.text.SimpleDateFormat("HH:mm:ss", Locale.US)
@@ -188,6 +189,7 @@ class DiagnosticsView(context: Context) {
     fun render(s: Status, log: Diagnostics?) {
         fun metres(value: Double?) = value?.let { format("%.1f m", it) } ?: MISSING
         listOf(s.phase.label, utc(s.last?.utc), s.fixes.toString(), s.errors.toString(), s.mock,
+            s.publishedFix?.satellites?.toString() ?: MISSING,
             metres(s.publishedFix?.msl), metres(s.publishedFix?.ellipsoid),
             s.publications.toString(), age(s.maxGap)).forEachIndexed { i, value -> fields[i].show(value) }
         events.show(log?.events?.asReversed()?.joinToString("\n\n") {

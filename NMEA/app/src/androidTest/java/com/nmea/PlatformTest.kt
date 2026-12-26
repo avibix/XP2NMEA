@@ -103,6 +103,16 @@ class PlatformTest {
         assertFalse(missing.hasMslAltitude())
     }
 
+    @Test fun gpsExtrasUseOnlyTheCurrentFixSatelliteCount() {
+        val fix = Fix("020304", 47.5, 39.9, 125.0, 87.0, 10, 100.0, -12.0)
+        val first = fix.location()
+        val next = fix.copy(utc = "020305", satellites = 6).location()
+        assertEquals(10, first.extras?.getInt("satellites", -1))
+        assertEquals(6, next.extras?.getInt("satellites", -1))
+        assertEquals(0, fix.copy(satellites = 0).location().extras?.getInt("satellites", -1))
+        assertFalse(fix.copy(satellites = null).location().extras?.containsKey("satellites") == true)
+    }
+
     @Test fun androidLocationUsesSiAndOmitsUnknownAltitudeAndTrack() {
         val before = SystemClock.elapsedRealtimeNanos()
         val f = Fix("020304", -30.0, -40.0, 0.0, null, 8, 25.0, null)

@@ -7,6 +7,7 @@ import android.location.LocationManager
 import android.location.LocationManager.GPS_PROVIDER
 import android.location.altitude.AltitudeConverter
 import android.location.provider.ProviderProperties
+import android.os.Bundle
 import android.os.Process
 import android.os.SystemClock
 import java.io.IOException
@@ -27,6 +28,10 @@ fun Fix.location() = Location(GPS_PROVIDER).also { result ->
     result.accuracy = 5f
     result.speed = speedMps.toFloat()
     track?.let { result.bearing = it.toFloat() }
+    // Older GPS clients read the GGA satellites-in-use count from Location extras.
+    satellites?.let { count ->
+        result.extras = Bundle().apply { putInt("satellites", count) }
+    }
     msl?.let { result.mslAltitudeMeters = it }
     ellipsoid?.let { result.altitude = it }
 }

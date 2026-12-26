@@ -1,6 +1,6 @@
-# XP2NMEA Android 1.0.2 test report
+# XP2NMEA Android 1.0.3 test report
 
-Tested 26 December 2026 on Windows 11 with the Android Studio JBR 25, Gradle 9.6.0 and SDK 37. The app uses package `com.nmea`, version code 3, minimum and target API 37. Device checks used the Medium Phone x86_64 emulator running Android 17 (API 37).
+Tested 26 December 2026 on Windows 11 with the Android Studio JBR 25, Gradle 9.6.0 and SDK 37. The app uses package `com.nmea`, version code 4, minimum and target API 37. Device checks used the Medium Phone x86_64 emulator running Android 17 (API 37).
 
 ## Build and verification
 
@@ -13,12 +13,12 @@ Run the following from the project directory in PowerShell.
 
 | Check | Result |
 | --- | --- |
-| Signed debug APK | `app/build/outputs/apk/debug/app-debug.apk`, 2,620,039 bytes. Installed for instrumentation. |
-| Signed release APK | `dist/android-1.0.2/XP2NMEA-1.0.2.apk`, 154,133 bytes (0.147 MiB). Signature verified with apksigner. Installed and launched. |
-| Unsigned release APK | `app/build/outputs/apk/release/app-release-unsigned.apk`, 143,644 bytes. Below 5 MiB. Test code is in separate source sets. |
+| Signed debug APK | `app/build/outputs/apk/debug/app-debug.apk`, 2,620,447 bytes. Installed for instrumentation. |
+| Signed release APK | `dist/android-1.0.3/XP2NMEA-1.0.3.apk`, 154,133 bytes (0.147 MiB). Signature verified with apksigner. Installed and launched. |
+| Unsigned release APK | `app/build/outputs/apk/release/app-release-unsigned.apk`, 143,792 bytes. Below 5 MiB. Test code is in separate source sets. |
 | Release lint | 0 errors, 9 warnings for unused resources and older test libraries. |
 | JVM | 17 passed, 0 skipped. |
-| Instrumentation | 8 passed on the emulator, including offline altitude conversion, supplied geoid offsets, missing altitude, mock picker permission and signed decimal coordinates. |
+| Instrumentation | 9 passed on the emulator, including changing, zero and absent satellite counts, offline altitude conversion, supplied geoid offsets, missing altitude, mock picker permission and signed decimal coordinates. |
 
 The JVM suite exercises split and merged reads, oversize recovery, checksum errors, matching UTC, invalid fields, S/W coordinates, optional data, duplicate fixes, climb rate, endpoint validation and discovery expiry. A loopback TCP replay server tests blocked reads, loss, silence, garbage, retries, reconnection, receive-only behavior and publication counters with a controllable monotonic clock. Separate tests cover Stop during connection and backoff, disabled retries and LAN denial.
 
@@ -28,6 +28,21 @@ The instrumentation suite verifies Android Location fields, valid and malformed 
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 adb shell am instrument -w com.nmea.test/androidx.test.runner.AndroidJUnitRunner
 ```
+
+## Version 1.0.3 recording checks
+
+The signed update installed over 1.0.2 and retained mock authorization. Both releases received a northbound TCP replay at 125 kt with 10 satellites in each GGA sentence. A separate foreground test app subscribed to GPS and fused location through Android LocationManager while XP2NMEA ran in the background. It saved mock callbacks to a private CSV file. Recording windows differed in length. Every saved point advanced in position, wall time and elapsed time within its provider.
+
+| Version and provider | Saved points | Duration | Distance | Satellite count in location extras |
+| --- | ---: | ---: | ---: | --- |
+| 1.0.2 GPS | 153 | 16.69 s | 1.074 km | Missing |
+| 1.0.2 fused | 153 | 16.69 s | 1.074 km | Missing |
+| 1.0.3 GPS | 324 | 35.42 s | 2.278 km | 10 on every point |
+| 1.0.3 fused | 323 | 35.32 s | 2.271 km | Missing |
+
+The 1.0.3 NMEA screen showed 362 successful publications, zero checksum errors and a 127 ms maximum publication gap before Stop. The independent recorder ran for part of that session. The GPS satellite count comes from the current GGA sentence. XP2NMEA preserves Android’s mock flag and does not change hardware GNSS status.
+
+The user confirmed that 1.0.2 restored altitude in Pronebo, but starting a recording produced no saved points. The separate recorder confirms Android delivery. Whether Pronebo uses the satellite count or accepts these fixes for its own recorder remains unverified.
 
 ## Version 1.0.2 altitude checks
 
