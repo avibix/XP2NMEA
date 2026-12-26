@@ -1,182 +1,73 @@
-# X-Plane to NMEA
+# XP2NMEA — X-Plane 12
 
-**X-Plane to NMEA** application to stream GPS data from **X-Plane** to navigation apps like [Pronebo](https://t.me/s/pronebo_club) or [GPS Connector](https://play.google.com/store/apps/details?id=de.pilablu.gpsconnector) over your local network.
+[Русский](#установка) · [English](#installation)
 
----
+Плагин передаёт координаты самолёта из X-Plane 12 в [Пронебо](https://t.me/s/pronebo_club)
+и [GPS Connector](https://play.google.com/store/apps/details?id=de.pilablu.gpsconnector)
+по TCP в формате NMEA 0183. Только для симулятора. Совместимость с приложениями
+после переноса на XPPython3 ещё нужно проверить в полёте.
 
-## 📲 Supported Apps
+## Установка
 
-- [Pronebo](https://t.me/s/pronebo_club)
-- [GPS Connector (Android)](https://play.google.com/store/apps/details?id=de.pilablu.gpsconnector)
+1. Установите [XPPython3 4.8.0](https://xppython3.readthedocs.io/en/latest/) для X-Plane 12.
+   Отдельный Python, FlyWithLua и EXE не нужны. При переходе со старой версии закройте
+   XP2NMEA.exe и уберите NMEA.lua из FlyWithLua/Scripts.
+2. Скопируйте только [PI_XP2NMEA.py](./PI_XP2NMEA.py) в
+   `X-Plane 12/Resources/plugins/PythonPlugins/`. Запустите симулятор и загрузите полёт.
+3. Откройте **Plugins → XP2NMEA**. Сервер запускается автоматически.
+   В меню видны адрес, порт и число TCP-клиентов. **Stop server** отключает клиентов,
+   **Start server** запускает сервер снова.
+4. Подключите телефон к той же локальной сети. Укажите IPv4 компьютера и порт **10110**.
+   При VPN или нескольких сетевых картах проверьте, что выбран адрес сети телефона.
 
+**Пронебо:** Настройки → Настройки ГЛОНАСС / GPS → Внешний GPS и бародатчик →
+TCP/UDP IP и порт → Сохранить. Затем ГЛОНАСС / GPS → ⋮ → Вид карты →
+Подключить GPS → UDP/TCP GPS. В версии 7.4 отключите автоподключение к внешнему GPS:
+без источника приложение может зависнуть. Сделайте резервную копию настроек.
 
-## ✈️ Pronebo Setup
+**GPS Connector:** GNSS Input → Select NMEA input source → TCP/IP. Сохраните адрес и порт.
+Для подмены местоположения выберите GPS Connector в настройках разработчика Android
+и включите Mock location в приложении. После полёта отключите подмену. Доступность
+TCP/IP может зависеть от лицензии приложения.
 
-1. Install the [FlyWithLua plugin](https://forums.x-plane.org/index.php?/files/file/38445-flywithlua-ng-next-generation-edition-for-x-plane-11-win-lin-mac/) for X-Plane.
-2. Copy `NMEA.lua` into:
-    ```
-    X:/X-Plane/Resources/Plugins/FlyWithLua/Scripts/
-    ```
-3. Install **Pronebo** on your smartphone.
-4. Launch `XP2NMEA.exe` — your PC's IP address and port will be displayed.
-5. In **ProNebo**, navigate to:
-    ```
-    Settings → GLONASS / GPS Settings → External GPS and baro sensor
-    ```
-   Enter:
-    - **TCP/UDP IP**: your computer’s IP address
-    - **Port**: `10110`
-    - Press **Save**
+**Проверка:** при подключении счётчик Clients должен увеличиться. Сверьте позицию на карте
+со стоянкой самолёта и убедитесь, что она меняется при рулении. Если меню отсутствует,
+проверьте загрузку XPPython3 и журнал X-Plane. Если порт занят, закройте другой сервер
+и нажмите Start server. При отсутствии соединения разрешите входящий TCP 10110 для X-Plane
+в частной сети. Сервер слушает все IPv4-интерфейсы без пароля; не открывайте порт в интернет.
 
-⚠ **Important (Pronebo 7.4 only):**  
-Disable **Auto-connect to External GPS** — if enabled while no data source is connected, the app may freeze. 
+## Installation
 
-6. Launch X-Plane and load into an airport.
-7. In **GLONASS / GPS** window:
-    ```
-    Tap 3 dots → Map view → Connect GPS → UDP/TCP GPS
-    ```
-8. Verify that **Pronebo** is connected inside `XP2NMEA.exe`.
+X-Plane 12 only. This plugin streams simulated NMEA 0183 data over TCP.
+The port has not yet been verified in X-Plane or with either mobile app.
 
-## 🛩️ GPS Connector Setup
+1. Install [XPPython3 4.8.0](https://xppython3.readthedocs.io/en/latest/).
+   No separate Python, FlyWithLua or executable is required. When upgrading,
+   stop XP2NMEA.exe and remove NMEA.lua from FlyWithLua/Scripts.
+2. Copy only [PI_XP2NMEA.py](./PI_XP2NMEA.py) to
+   `X-Plane 12/Resources/plugins/PythonPlugins/`. Start X-Plane and load a flight.
+3. Open **Plugins → XP2NMEA** for server controls, address and client count.
+   The server starts automatically. Connect your phone to the same LAN and enter
+   the computer's LAN IPv4 address and TCP port **10110**. Check the address if using a VPN.
 
-1. Install the [FlyWithLua plugin](https://forums.x-plane.org/index.php?/files/file/38445-flywithlua-ng-next-generation-edition-for-x-plane-11-win-lin-mac/) for X-Plane.
-2. Copy `NMEA.lua` into:
-    ```
-    X:/X-Plane/Resources/Plugins/FlyWithLua/Scripts/
-    ```
-3. Install [GPS Connector](https://play.google.com/store/apps/details?id=de.pilablu.gpsconnector) on your smartphone.
-4. Launch `XP2NMEA.exe` — your PC's IP address and port will be displayed.
-5. In **GPS Connector**:
-    ```
-    ⚙️ → GNSS Input → Select NMEA input source → TCP/IP
-    ```
-   Enter:
-    - **IP**: your computer’s IP address
-    - **Port**: `10110`
-    - Press **Save**
-6. In **GPS Connector**:
-    ```
-    ⚙️ → Mock location → Set Mock Location ON
-    ```
-7. The app may display:
-    ```
-    "TCP/IP Feature is not Licensed!"
-    ```
-   — Don't worry, the app works normally.
-8. In **Android Developer Options**, set **GPS Connector** as the mock location provider.
-9. Launch X-Plane and load into an airport.
-10. Verify that **GPS Connector** is connected inside `XP2NMEA.exe`.
+**Pronebo:** Settings → GLONASS / GPS Settings → External GPS and baro sensor →
+enter IP and port → Save. Then GLONASS / GPS → ⋮ → Map view → Connect GPS → UDP/TCP GPS.
+In 7.4, back up your settings and disable automatic external GPS connection to avoid
+freezes when no source is available.
 
-You can also use GPS Connector to fly on [Aircom](https://aircom24.ru/).
+**GPS Connector:** GNSS Input → Select NMEA input source → TCP/IP → enter address and port.
+For Android mock locations, select GPS Connector in Developer Options and enable Mock location
+in the app. Disable it after flying. TCP/IP may require a license.
 
-## ⚠ Known Issues
+**Check:** verify the client count and watch the aircraft move on the map while taxiing.
+If the menu is missing, check XPPython3 and the simulator log. For a busy port, stop the
+other server and select Start server. Allow inbound TCP 10110 for X-Plane on private networks
+only. The server listens on all IPv4 interfaces without authentication. Do not expose it publicly.
 
-- **Pronebo 7.4:**
-  - Always back up your settings.
-  - Disable *Auto-connect to External GPS* to prevent app freezes when data source is unavailable.
+## Протокол / Protocol
 
-## 🛠 Requirements
-
-- **X-Plane 11/12**
-- **FlyWithLua NG plugin**
-- **XP2NMEA.exe**
-- Smartphone with **Pronebo** or **GPS Connector**
-
-Enjoy your flights!
-
----
-
-# X-Plane to NMEA
-
-**X-Plane to NMEA** - утилита для передачи GPS-данных из симулятора **X-Plane** в навигационные приложения [Пронебо](https://t.me/s/pronebo_club) и [GPS Connector](https://play.google.com/store/apps/details?id=de.pilablu.gpsconnector) по локальной сети.
-
-
-## 📲 Поддерживаемые приложения
-
-- [Пронебо](https://t.me/s/pronebo_club)
-- [GPS Connector (Android)](https://play.google.com/store/apps/details?id=de.pilablu.gpsconnector)
-
-
-## ✈️ Настройка Пронебо
-
-1. Установите плагин [FlyWithLua](https://forums.x-plane.org/index.php?/files/file/38445-flywithlua-ng-next-generation-edition-for-x-plane-11-win-lin-mac/) для X-Plane.
-2. Скопируйте скрипт `NMEA.lua` в папку:
-    ```
-    X:/X-Plane/Resources/Plugins/FlyWithLua/Scripts/
-    ```
-3. Установите приложение **Пронебо** на смартфон.
-4. Запустите `XP2NMEA.exe` — в окне появится IP-адрес и порт компьютера.
-5. В приложении **Пронебо** откройте:
-    ```
-    Настройки → Настройки ГЛОНАСС / GPS → Внешний GPS и бародатчик
-    ```
-   Введите:
-    - **TCP/UDP IP**: IP-адрес компьютера
-    - **Порт**: `10110`
-    - Нажмите **Сохранить**
-
-⚠ **Важно (только для Пронебо 7.4):**  
-Отключите **автоматическое соединение с внешним GPS**, иначе приложение может зависнуть при отсутствии источника данных.
-
-6. Запустите X-Plane и загрузитесь в аэропорту.
-7. В окне **ГЛОНАСС / GPS**:
-    ```
-    Нажмите три точки → Вид карты → Подключить GPS → UDP/TCP GPS
-    ```
-8. Убедитесь, что соединение установлено (проверяется в `XP2NMEA.exe`).
-
-
-## 🛩️ Настройка GPS Connector
-
-1. Установите плагин [FlyWithLua](https://forums.x-plane.org/index.php?/files/file/38445-flywithlua-ng-next-generation-edition-for-x-plane-11-win-lin-mac/) для X-Plane.
-2. Скопируйте скрипт `NMEA.lua` в папку:
-    ```
-    X:/X-Plane/Resources/Plugins/FlyWithLua/Scripts/
-    ```
-3. Установите [GPS Connector](https://play.google.com/store/apps/details?id=de.pilablu.gpsconnector) на смартфон.
-4. Запустите `XP2NMEA.exe` — в окне появится IP-адрес и порт компьютера.
-5. В приложении **GPS Connector**:
-    ```
-    ⚙️ → GNSS Input → Select NMEA input source → TCP/IP
-    ```
-   Введите:
-    - **IP**: IP-адрес компьютера
-    - **Порт**: `10110`
-    - Нажмите **Сохранить**
-6. В приложении **GPS Connector**:
-    ```
-    ⚙️ → Mock location → Set Mock Location ON
-    ```
-7. На главном экране появится сообщение:
-    ```
-    "TCP/IP Feature is not Licensed!"
-    ```
-   — не обращайте внимания, приложение работает стабильно.
-8. В настройках разработчика Android выберите **GPS Connector** как приложение для фиктивного местоположения.
-9. Запустите X-Plane и загрузитесь в аэропорту.
-10. Убедитесь, что соединение установлено (проверяется в `XP2NMEA.exe`).
-
-С помощью GPS Connector можно также летать на [Aircom](https://aircom24.ru/).
-
-
-## ⚠ Известные особенности
-
-- **Пронебо 7.4:**
-  - Сделайте резервную копию настроек.
-  - Обязательно отключайте *автоматическое соединение с внешним GPS*, чтобы избежать зависания при отсутствии источника данных.
-
-## ✈ Также доступно для MSFS2020
-
-Аналогичное приложение для **Microsoft Flight Simulator 2020** доступно [здесь](https://github.com/mihai-dinculescu/msfs-2020-gps-link).
-
-## 🛠 Требования
-
-- **X-Plane 11/12**
-- **FlyWithLua NG**
-- **XP2NMEA.exe**
-- Смартфон с установленным **Пронебо** или **GPS Connector**
-
----
-
-Приятных полётов!
+- TCP 10110 · ≤ 8 clients · target 10 Hz (frame dependent) · ASCII · XOR checksum · CRLF
+- GPRMC, GPGGA, GPGLL, GPVTG, GPHDT, PGRMZ, GPGSA, GPGSV
+- Системное UTC / system UTC, not simulator time. Спутники и DOP условные / simulated satellites and DOP.
+- Путевой угол / track: hpath; истинный курс / heading: psi; MSL: GGA (m), PGRMZ (ft).
+- Тесты без симулятора / tests without X-Plane: `python3 -m unittest -v`.
