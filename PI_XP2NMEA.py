@@ -1,16 +1,18 @@
-"""X-Plane 12 -> NMEA 0183 over TCP. Requires XPPython3 4.8."""
+"""X-Plane 12 -> NMEA 0183 over TCP. Target: XPPython3 4.8.0."""
 import math
 import socket
+import time
 from datetime import datetime, timezone
 
 from XPPython3 import xp
 
+VERSION = "2.0.0-alpha.1"
 PORT = 10110
 INTERVAL = 0.1
 MAX_CLIENTS = 8
+WRITE_TIMEOUT = 5.0
 POSITION = "sim/flightmodel/position/"
-DOUBLES = ("latitude", "longitude", "elevation")
-FLOATS = ("groundspeed", "hpath", "psi")
+FIELDS = ("latitude", "longitude", "elevation", "groundspeed", "hpath", "true_psi")
 
 
 def sentence(body):
@@ -18,6 +20,15 @@ def sentence(body):
     for byte in body.encode("ascii"):
         checksum ^= byte
     return f"${body}*{checksum:02X}\r\n"
+
+
+# Simulated GPS fix: ten satellites, not real satellite observations.
+SATELLITES = "".join(map(sentence, (
+    "GPGSA,A,3,01,02,03,04,05,06,07,08,09,10,,,1.5,0.9,1.2",
+    "GPGSV,3,1,10,01,80,090,42,02,70,045,40,03,60,180,38,04,50,270,35",
+    "GPGSV,3,2,10,05,40,315,30,06,30,000,25,07,20,135,20,08,10,225,15",
+    "GPGSV,3,3,10,09,15,045,28,10,35,110,32",
+))).encode("ascii")
 
 
 def coordinate(value, width, hemispheres):
@@ -36,7 +47,6 @@ def nmea(now, lat, lon, altitude, speed, track, heading):
     pos = coordinate(lat, 2, "NS") + "," + coordinate(lon, 3, "EW")
     knots = speed * 3600 / 1852
     course = f"{round(track, 1) % 360:05.1f}" if speed > 0.1 else ""
-    # Simulated GPS fix: ten satellites, not real satellite observations.
     lines = [
         f"GPRMC,{stamp},A,{pos},{knots:.1f},{course},{now:%d%m%y},,",
         f"GPGGA,{stamp},{pos},1,10,0.9,{altitude:.1f},M,,M,,",
@@ -44,76 +54,113 @@ def nmea(now, lat, lon, altitude, speed, track, heading):
         f"GPVTG,{course},T,,M,{knots:.1f},N,{speed * 3.6:.1f},K",
         f"GPHDT,{round(heading, 1) % 360:05.1f},T",
         f"PGRMZ,{altitude / 0.3048:.0f},f,3",
-        "GPGSA,A,3,01,02,03,04,05,06,07,08,09,10,,,1.5,0.9,1.2",
-        "GPGSV,3,1,10,01,80,090,42,02,70,045,40,03,60,180,38,04,50,270,35",
-        "GPGSV,3,2,10,05,40,315,30,06,30,000,25,07,20,135,20,08,10,225,15",
-        "GPGSV,3,3,10,09,15,045,28,10,35,110,32",
     ]
-    return "".join(map(sentence, lines)).encode("ascii")
+    return "".join(map(sentence, lines)).encode("ascii") + SATELLITES
+
+
+def local_ip():
+    # Ask the OS for a local route without sending any datagrams or doing DNS.
+    for target in ("255.255.255.255", "192.0.2.1"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                probe.connect((target, 9))
+                address = probe.getsockname()[0]
+                if address != "0.0.0.0":
+                    return address
+        except OSError:
+            continue
+    return "LAN IP"
 
 
 class Server:
     def __init__(self, port, host=""):
-        self.clients = set()
-        self.listener = socket.socket()
-        try:
-            self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-            self.listener.bind((host, port))
-            self.listener.listen(MAX_CLIENTS)
-            self.listener.setblocking(False)
-        except OSError:
-            self.listener.close()
-            raise
+        self.clients = {}  # socket -> (unsent tail, write deadline)
+        self.ip = local_ip()
+        self.listener = socket.create_server((host, port), backlog=MAX_CLIENTS)
+        self.listener.setblocking(False)
 
-    def broadcast(self, data):
-        # One accept and at most one nonblocking write per client per tick.
+    def accept_client(self):
         try:
             client, _ = self.listener.accept()
-        except BlockingIOError:
-            pass
-        else:
-            if len(self.clients) < MAX_CLIENTS:
-                client.setblocking(False)
-                self.clients.add(client)
-            else:
-                client.close()
-
-        if not data:
+        except (BlockingIOError, ConnectionError):
             return
-        for client in self.clients.copy():
-            try:
-                if client.send(data) == len(data):
-                    continue
-            except OSError:
-                pass
-            # Never splice the next sentence onto a truncated TCP write.
+        if len(self.clients) >= MAX_CLIENTS:
             client.close()
-            self.clients.remove(client)
+            return
+        try:
+            client.setblocking(False)
+            self.ip = client.getsockname()[0]
+        except OSError:
+            client.close()
+            return
+        self.clients[client] = (b"", None)
+
+    def broadcast(self, data):
+        # One write per client per tick. Never queue a history of positions.
+        now = time.monotonic()
+        for client, (tail, deadline) in list(self.clients.items()):
+            packet = tail or data
+            deadline = deadline or now + WRITE_TIMEOUT
+            try:
+                if now >= deadline:
+                    raise TimeoutError
+                if not packet:
+                    continue
+                sent = client.send(packet)
+                if not sent:
+                    raise ConnectionError
+            except BlockingIOError:
+                # Drop unstarted updates, but finish a partially sent one.
+                self.clients[client] = (tail, deadline)
+            except OSError:
+                client.close()
+                del self.clients[client]
+            else:
+                rest = packet[sent:]
+                self.clients[client] = (rest, deadline if rest else None)
 
     def close(self):
+        self.listener.close()
         for client in self.clients:
             client.close()
         self.clients.clear()
-        self.listener.close()
 
 
 class PythonInterface:
     def XPluginStart(self):
-        self.server = self.loop = self.menu = None
+        self.server = self.loop = self.menu = self.root_item = None
+        xp.log(f"XP2NMEA {VERSION}")
         return "XP2NMEA", "avibix.xp2nmea", "Stream simulated GPS over TCP"
 
     def XPluginEnable(self):
-        self.refs = [xp.findDataRef(POSITION + key) for key in DOUBLES + FLOATS]
-        for key, ref in zip(DOUBLES + FLOATS, self.refs):
-            if not ref:
-                xp.log(f"XP2NMEA: missing {POSITION}{key}")
+        self.refs = {key: xp.findDataRef(POSITION + key) for key in FIELDS}
+        self.refs["paused"] = xp.findDataRef("sim/time/paused")
+        for key, ref in self.refs.items():
+            if ref is None:
+                xp.log(f"Missing DataRef: {key}")
                 return 0
-        self.menu = xp.createMenu(name="XP2NMEA", handler=self.toggle)
-        self.status = xp.appendMenuItem(self.menu, "Starting", "status")
-        self.action = xp.appendMenuItem(self.menu, "Start", "toggle")
-        self.loop = xp.createFlightLoop(self.tick)
-        xp.scheduleFlightLoop(self.loop, INTERVAL)
-        self.toggle(None, "toggle")
+        try:
+            self.parent = xp.findPluginsMenu()
+            self.root_item = xp.appendMenuItem(self.parent, "XP2NMEA")
+            if self.root_item < 0:
+                raise RuntimeError("Cannot create Plugins menu entry")
+            self.menu = xp.createMenu(parentMenuID=self.parent, parentItem=self.root_item,
+                                      handler=self.toggle)
+            if self.menu is None:
+                raise RuntimeError("Cannot create XP2NMEA submenu")
+            self.status = xp.appendMenuItem(self.menu, "Starting", "status")
+            self.action = xp.appendMenuItem(self.menu, "Start server", "toggle")
+            if min(self.status, self.action) < 0:
+                raise RuntimeError("Cannot create XP2NMEA menu items")
+            self.loop = xp.createFlightLoop(self.tick)
+            if self.loop is None:
+                raise RuntimeError("Cannot create flight loop")
+            self.start_server()
+        except Exception as error:
+            self.XPluginDisable()
+            xp.log(f"Enable failed: {error}")
+            return 0
         return 1
 
     def toggle(self, menu, item):
@@ -121,56 +168,80 @@ class PythonInterface:
             return
         if self.server:
             self.stop_server("Stopped")
-            return
+            xp.scheduleFlightLoop(self.loop, 0.0)
+        else:
+            self.start_server()
+
+    def start_server(self):
         try:
             self.server = Server(PORT)
         except OSError as error:
             self.stop_server(f"TCP {PORT}: {error}")
             return
-        # UDP connect selects a local route without transmitting a packet.
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-                probe.connect(("192.0.2.1", 9))
-                self.ip = probe.getsockname()[0]
-        except OSError:
-            self.ip = "LAN IP"
-        self.last_status = None
+        self.last_status = self.fix = None
+        self.update_status()
         xp.setMenuItemName(self.menu, self.action, "Stop server")
-
-    def tick(self, elapsed, since_loop, counter, refcon):
-        if self.server:
-            values = [xp.getDatad(ref) for ref in self.refs[:3]]
-            values.extend(xp.getDataf(ref) for ref in self.refs[3:])
-            data = nmea(datetime.now(timezone.utc), *values)
-            try:
-                self.server.broadcast(data)
-            except OSError as error:
-                self.stop_server(str(error))
-                return INTERVAL
-            status = f"TCP {self.ip}:{PORT} | Clients: {len(self.server.clients)}"
-            if not data:
-                status += " | Invalid position"
-            if status != self.last_status:
-                xp.setMenuItemName(self.menu, self.status, status)
-                self.last_status = status
-        return INTERVAL
+        xp.scheduleFlightLoop(self.loop, INTERVAL)
 
     def stop_server(self, message):
         if self.server:
             self.server.close()
             self.server = None
-        xp.log("XP2NMEA: " + message)
+        xp.log(message)
         xp.setMenuItemName(self.menu, self.status, message)
         xp.setMenuItemName(self.menu, self.action, "Start server")
 
+    def update_status(self, suffix=""):
+        status = f"TCP {self.server.ip}:{PORT} | Clients: {len(self.server.clients)}{suffix}"
+        if status != self.last_status:
+            xp.setMenuItemName(self.menu, self.status, status)
+            self.last_status = status
+
+    def read_nmea(self):
+        ref = self.refs
+        paused = xp.getDatai(ref["paused"])
+        if not paused or self.fix is None:
+            self.fix = (xp.getDatad(ref["latitude"]), xp.getDatad(ref["longitude"]),
+                        xp.getDatad(ref["elevation"]), xp.getDataf(ref["true_psi"]))
+        lat, lon, alt, heading = self.fix
+        speed = 0.0 if paused else xp.getDataf(ref["groundspeed"])
+        track = 0.0 if paused else xp.getDataf(ref["hpath"])
+        data = nmea(datetime.now(timezone.utc), lat, lon, alt, speed, track, heading)
+        if not data:
+            self.fix = None
+            return b"", " | Invalid position"
+        return data, " | Paused" if paused else ""
+
+    def tick(self, since_last, elapsed, counter, refcon):
+        if not self.server:
+            return 0.0
+        suffix = ""
+        try:
+            self.server.accept_client()
+            if self.server.clients:
+                data, suffix = self.read_nmea()
+                self.server.broadcast(data)
+            else:
+                self.fix = None
+        except OSError as error:
+            self.stop_server(str(error))
+            return 0.0
+        self.update_status(suffix)
+        return INTERVAL
+
     def XPluginDisable(self):
+        if self.server:
+            self.server.close()
+            self.server = None
         if self.loop is not None:
             xp.destroyFlightLoop(self.loop)
             self.loop = None
         if self.menu is not None:
-            self.stop_server("Stopped")
             xp.destroyMenu(self.menu)
             self.menu = None
+        if self.root_item is not None and self.root_item >= 0:
+            xp.removeMenuItem(self.parent, self.root_item)
+        self.root_item = None
 
     def XPluginStop(self):
         self.XPluginDisable()

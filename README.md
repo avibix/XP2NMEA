@@ -1,4 +1,4 @@
-# XP2NMEA — X-Plane 12
+# XP2NMEA 2.0.0-alpha.1 — X-Plane 12
 
 [Русский](#установка) · [English](#installation)
 
@@ -9,8 +9,9 @@
 
 ## Установка
 
-1. Установите [XPPython3 4.8.0](https://xppython3.readthedocs.io/en/latest/) для X-Plane 12.
-   Отдельный Python, FlyWithLua и EXE не нужны. При переходе со старой версии закройте
+1. Установите [XPPython3 4.8.0](https://xppython3.readthedocs.io/en/latest/usage/installation_plugin.html)
+   для X-Plane 12. Python 3.12 уже входит в комплект. FlyWithLua и отдельный EXE не нужны.
+   При переходе со старой версии закройте
    XP2NMEA.exe и уберите NMEA.lua из FlyWithLua/Scripts.
 2. Скопируйте только [PI_XP2NMEA.py](./PI_XP2NMEA.py) в
    `X-Plane 12/Resources/plugins/PythonPlugins/`. Запустите симулятор и загрузите полёт.
@@ -18,7 +19,10 @@
    В меню видны адрес, порт и число TCP-клиентов. **Stop server** отключает клиентов,
    **Start server** запускает сервер снова.
 4. Подключите телефон к той же локальной сети. Укажите IPv4 компьютера и порт **10110**.
-   При VPN или нескольких сетевых картах проверьте, что выбран адрес сети телефона.
+   До первого подключения плагин предлагает адрес по таблице маршрутизации. При VPN,
+   нескольких сетевых картах или надписи **LAN IP** проверьте IPv4 в настройках сети
+   компьютера. После подключения меню показывает адрес компьютера, по которому к нему
+   подключился последний клиент.
 
 **Пронебо:** Настройки → Настройки ГЛОНАСС / GPS → Внешний GPS и бародатчик →
 TCP/UDP IP и порт → Сохранить. Затем ГЛОНАСС / GPS → ⋮ → Вид карты →
@@ -30,25 +34,35 @@ TCP/UDP IP и порт → Сохранить. Затем ГЛОНАСС / GPS �
 и включите Mock location в приложении. После полёта отключите подмену. Доступность
 TCP/IP может зависеть от лицензии приложения.
 
-**Проверка:** при подключении счётчик Clients должен увеличиться. Сверьте позицию на карте
-со стоянкой самолёта и убедитесь, что она меняется при рулении. Если меню отсутствует,
-проверьте загрузку XPPython3 и журнал X-Plane. Если порт занят, закройте другой сервер
-и нажмите Start server. При отсутствии соединения разрешите входящий TCP 10110 для X-Plane
-в частной сети. Сервер слушает все IPv4-интерфейсы без пароля; не открывайте порт в интернет.
+### Проверка и диагностика
+
+- **Clients** показывает число подключений, а не подтверждение приёма GPS. Сверьте
+  стоянку на карте и убедитесь, что при рулении координаты меняются.
+- **Paused:** плагин сохраняет соединение и последнюю позицию, передаёт нулевую скорость,
+  пустой путевой угол и текущее системное UTC. После снятия паузы проверьте движение.
+- **Invalid position:** новые сообщения не формируются до восстановления корректных данных.
+- Если меню отсутствует, проверьте `XPPython3Log.txt` в корне X-Plane 12. При занятом
+  порте закройте другой сервер и нажмите **Start server**.
+- При временной задержке плагин пропускает обновления. Если начатую передачу не удаётся
+  завершить за 5 секунд, плагин отключает только этого клиента. Подключите его заново.
+- Разрешите входящий TCP 10110 для X-Plane только в доверенной частной сети.
+  Сервер слушает все IPv4-интерфейсы без пароля; не открывайте порт в интернет.
 
 ## Installation
 
 X-Plane 12 only. This plugin streams simulated NMEA 0183 data over TCP.
-The port has not yet been verified in X-Plane or with either mobile app.
+This alpha has not yet been verified in X-Plane or with either mobile app.
 
-1. Install [XPPython3 4.8.0](https://xppython3.readthedocs.io/en/latest/).
-   No separate Python, FlyWithLua or executable is required. When upgrading,
+1. Install [XPPython3 4.8.0](https://xppython3.readthedocs.io/en/latest/usage/installation_plugin.html).
+   Python 3.12 is bundled. No FlyWithLua or separate executable is required. When upgrading,
    stop XP2NMEA.exe and remove NMEA.lua from FlyWithLua/Scripts.
 2. Copy only [PI_XP2NMEA.py](./PI_XP2NMEA.py) to
    `X-Plane 12/Resources/plugins/PythonPlugins/`. Start X-Plane and load a flight.
 3. Open **Plugins → XP2NMEA** for server controls, address and client count.
    The server starts automatically. Connect your phone to the same LAN and enter
-   the computer's LAN IPv4 address and TCP port **10110**. Check the address if using a VPN.
+   the computer's LAN IPv4 address and TCP port **10110**. Initially the address is a routing
+   estimate. With a VPN, multiple interfaces or a **LAN IP** placeholder, check your network
+   settings. Once connected, the menu shows the local address used by the latest client.
 
 **Pronebo:** Settings → GLONASS / GPS Settings → External GPS and baro sensor →
 enter IP and port → Save. Then GLONASS / GPS → ⋮ → Map view → Connect GPS → UDP/TCP GPS.
@@ -59,15 +73,24 @@ freezes when no source is available.
 For Android mock locations, select GPS Connector in Developer Options and enable Mock location
 in the app. Disable it after flying. TCP/IP may require a license.
 
-**Check:** verify the client count and watch the aircraft move on the map while taxiing.
-If the menu is missing, check XPPython3 and the simulator log. For a busy port, stop the
-other server and select Start server. Allow inbound TCP 10110 for X-Plane on private networks
-only. The server listens on all IPv4 interfaces without authentication. Do not expose it publicly.
+### Checks and troubleshooting
+
+- **Clients** counts TCP connections, not successful GPS fixes. Check the parking position
+  and watch the aircraft move on the map while taxiing.
+- **Paused:** the plugin keeps the connection and last position, reports zero speed,
+  blank track and current system UTC. Check that movement resumes after unpausing.
+- **Invalid position:** no new messages are generated until input data is valid again.
+- If the menu is missing, check `XPPython3Log.txt` in the X-Plane 12 root directory.
+  For a busy port, stop the other server and select **Start server**.
+- Slow clients may miss updates. If a write cannot complete within 5 seconds, only that
+  client is disconnected. Reconnect it to resume streaming.
+- Allow inbound TCP 10110 for X-Plane on trusted private networks only. The server listens
+  on all IPv4 interfaces without authentication. Do not expose it publicly.
 
 ## Протокол / Protocol
 
 - TCP 10110 · ≤ 8 clients · target 10 Hz (frame dependent) · ASCII · XOR checksum · CRLF
 - GPRMC, GPGGA, GPGLL, GPVTG, GPHDT, PGRMZ, GPGSA, GPGSV
 - Системное UTC / system UTC, not simulator time. Спутники и DOP условные / simulated satellites and DOP.
-- Путевой угол / track: hpath; истинный курс / heading: psi; MSL: GGA (m), PGRMZ (ft).
+- Путевой угол / track: `hpath`; истинный курс / heading: `true_psi`; MSL: GGA (m), PGRMZ (ft).
 - Тесты без симулятора / tests without X-Plane: `python3 -m unittest -v`.

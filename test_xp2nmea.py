@@ -3,17 +3,17 @@ import socket
 import sys
 import unittest
 from datetime import datetime, timezone
-from unittest.mock import Mock, patch
+from functools import partial
+from unittest.mock import Mock, call, patch
 
-sdk = Mock()
-with patch.dict(sys.modules, {"XPPython3": sdk}):
+with patch.dict(sys.modules, {"XPPython3": Mock()}):
     import PI_XP2NMEA as plugin
 
 NOW = datetime(2026, 12, 26, 13, 30, 45, 120000, timezone.utc)
 VALUES = (-55.5, -37.25, 1000, 51.44444, 80, 90)
 
 
-class Tests(unittest.TestCase):
+class NmeaTests(unittest.TestCase):
     def test_sentences(self):
         self.assertEqual(plugin.sentence("GPGLL,4916.45,N,12311.12,W,225444,A"),
                          "$GPGLL,4916.45,N,12311.12,W,225444,A*31\r\n")
@@ -32,34 +32,192 @@ class Tests(unittest.TestCase):
             self.assertEqual(plugin.nmea(NOW, lat, *VALUES[1:]), b"")
         self.assertIn(b"GPVTG,,T,", plugin.nmea(NOW, 0, 0, 0, 0, 10, 0))
 
-    def test_clients(self):
-        server = plugin.Server(0, "127.0.0.1")
-        self.addCleanup(server.close)
-        address = server.listener.getsockname()
-        with socket.create_connection(address, 1) as first:
-            self.assertTrue(select.select([server.listener], [], [], 1)[0])
-            server.broadcast(b"old")
-            self.assertEqual(first.recv(3), b"old")
-            with socket.create_connection(address, 1) as second:
-                self.assertTrue(select.select([server.listener], [], [], 1)[0])
-                server.broadcast(b"new")
-                for client in (first, second):
-                    self.assertEqual(client.recv(3), b"new")
+    def test_satellites_and_checksum(self):
+        lines = plugin.nmea(NOW, *VALUES).splitlines()
+        self.assertEqual(len(lines), 10)
+        for line in lines:
+            body, checksum = line[1:].split(b"*")
+            value = int(checksum, 16)
+            for byte in body:
+                value ^= byte
+            self.assertEqual(value, 0)
+        self.assertEqual([len(line.split(b",")) for line in lines[-3:]], [20, 20, 12])
 
-    @patch.object(plugin, "PORT", 0)
-    def test_lifecycle(self):
-        xp = sdk.xp
-        xp.getDatad.side_effect = VALUES[:3]
-        xp.getDataf.side_effect = VALUES[3:]
-        p = plugin.PythonInterface()
-        p.XPluginStart()
-        self.addCleanup(p.XPluginStop)
-        self.assertEqual(p.XPluginEnable(), 1)
-        listener = p.server.listener
-        self.assertEqual(p.tick(0, 0, 0, None), 0.1)
-        p.toggle(None, "toggle")
-        self.assertEqual(listener.fileno(), -1)
-        p.toggle(None, "toggle")
-        p.XPluginDisable()
-        self.assertIsNone(p.server)
-        xp.destroyFlightLoop.assert_called_once()
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        self.server = plugin.Server(0, "127.0.0.1")
+        self.addCleanup(self.server.close)
+
+    def connect(self):
+        client = socket.create_connection(self.server.listener.getsockname(), 1)
+        self.addCleanup(client.close)
+        self.assertTrue(select.select([self.server.listener], [], [], 1)[0])
+        self.server.accept_client()
+        return client
+
+    def test_clients(self):
+        first = self.connect()
+        self.server.broadcast(b"old")
+        self.assertEqual(first.recv(3), b"old")
+        second = self.connect()
+        self.server.broadcast(b"new")
+        for client in (first, second):
+            self.assertEqual(client.recv(3), b"new")
+
+    @patch.object(plugin, "MAX_CLIENTS", 1)
+    def test_limit(self):
+        first = self.connect()
+        extra = self.connect()
+        self.assertEqual(extra.recv(1), b"")
+        self.server.broadcast(b"ok")
+        self.assertEqual(first.recv(2), b"ok")
+
+    def test_partial_write_and_temporary_block(self):
+        client = Mock()
+        self.server.clients[client] = (b"", None)
+        client.send.side_effect = [BlockingIOError, 2, BlockingIOError, 2, 4]
+        for data in (b"drop", b"abcd", b"skip", b"skip", b"live"):
+            self.server.broadcast(data)
+        self.assertEqual(client.send.call_args_list, [
+            call(b"drop"), call(b"abcd"), call(b"cd"), call(b"cd"), call(b"live")])
+        client.close.assert_not_called()
+
+    def test_timeout_and_disconnect_are_isolated(self):
+        healthy = self.connect()
+        slow, failed = Mock(), Mock()
+        slow.send.side_effect = BlockingIOError
+        failed.send.side_effect = BrokenPipeError
+        self.server.clients.update({slow: (b"", None), failed: (b"", None)})
+        with patch.object(plugin.time, "monotonic", side_effect=[1, 1 + plugin.WRITE_TIMEOUT]):
+            self.server.broadcast(b"a")
+            slow.close.assert_not_called()
+            self.server.broadcast(b"b")
+        slow.close.assert_called_once()
+        failed.close.assert_called_once()
+        self.assertEqual(len(self.server.clients), 1)
+        self.assertEqual(healthy.recv(1) + healthy.recv(1), b"ab")
+
+
+class LifecycleTests(unittest.TestCase):
+    def setUp(self):
+        self.xp = Mock(spec_set=[
+            "log", "findDataRef", "getDatad", "getDataf", "getDatai", "findPluginsMenu",
+            "appendMenuItem", "createMenu", "setMenuItemName", "destroyMenu", "removeMenuItem",
+            "createFlightLoop", "scheduleFlightLoop", "destroyFlightLoop",
+        ])
+        self.xp.findDataRef.side_effect = lambda name: name
+        self.xp.appendMenuItem.side_effect = [4, 0, 1] * 2
+        self.xp.getDatai.return_value = 0
+        self.values = dict(zip(("latitude", "longitude", "elevation", "groundspeed",
+                                "hpath", "true_psi"), VALUES))
+        self.xp.getDatad.side_effect = self.xp.getDataf.side_effect = (
+            lambda path: self.values[path.split("/")[-1]])
+        overrides = patch.multiple(plugin, xp=self.xp, PORT=0,
+                                   Server=partial(plugin.Server, host="127.0.0.1"))
+        overrides.start()
+        self.addCleanup(overrides.stop)
+        self.p = plugin.PythonInterface()
+        self.p.XPluginStart()
+        self.addCleanup(self.p.XPluginStop)
+
+    def tick(self):
+        return self.p.tick(0, 0, 0, None)
+
+    def test_idle_stop_restart_and_reenable(self):
+        for _ in range(2):
+            self.assertEqual(self.p.XPluginEnable(), 1)
+            listener = self.p.server.listener
+            self.assertEqual(self.tick(), plugin.INTERVAL)
+            self.xp.getDatad.assert_not_called()
+            self.xp.getDatai.assert_not_called()
+            self.xp.getDataf.assert_not_called()
+            self.p.toggle(None, "toggle")
+            self.assertEqual(listener.fileno(), -1)
+            self.xp.scheduleFlightLoop.assert_called_with(self.p.loop, 0.0)
+            self.assertEqual(self.tick(), 0.0)
+            self.p.toggle(None, "toggle")
+            self.xp.scheduleFlightLoop.assert_called_with(self.p.loop, plugin.INTERVAL)
+            listener = self.p.server.listener
+            self.p.XPluginDisable()
+            self.assertEqual(listener.fileno(), -1)
+            self.assertIsNone(self.p.server)
+        self.p.XPluginStop()
+        self.assertEqual(self.xp.destroyFlightLoop.call_count, 2)
+        self.assertEqual(self.xp.destroyMenu.call_count, 2)
+        self.assertEqual(self.xp.removeMenuItem.call_args_list,
+                         [call(self.xp.findPluginsMenu.return_value, 4)] * 2)
+
+    def test_menu_creation_failure(self):
+        self.xp.createMenu.return_value = None
+        self.assertEqual(self.p.XPluginEnable(), 0)
+        self.assertIsNone(self.p.server)
+        self.xp.removeMenuItem.assert_called_once_with(self.xp.findPluginsMenu.return_value, 4)
+        self.xp.createFlightLoop.assert_not_called()
+
+    def test_subitem_failure(self):
+        self.xp.appendMenuItem.side_effect = [4, 0, -1]
+        self.assertEqual(self.p.XPluginEnable(), 0)
+        self.xp.destroyMenu.assert_called_once()
+        self.xp.removeMenuItem.assert_called_once()
+        self.assertIsNone(self.p.server)
+
+    def test_missing_dataref(self):
+        self.xp.findDataRef.side_effect = lambda path: None if path.endswith("true_psi") else path
+        self.assertEqual(self.p.XPluginEnable(), 0)
+        self.xp.createMenu.assert_not_called()
+
+    def test_schedule_failure_closes_open_port(self):
+        listeners = []
+
+        def fail_schedule(loop, interval):
+            listeners.append(self.p.server.listener)
+            raise RuntimeError("Cannot schedule callback")
+
+        self.xp.scheduleFlightLoop.side_effect = fail_schedule
+        self.assertEqual(self.p.XPluginEnable(), 0)
+        self.assertEqual(listeners[0].fileno(), -1)
+        self.xp.destroyFlightLoop.assert_called_once()
+        self.xp.removeMenuItem.assert_called_once()
+
+    def test_recover_invalid_position_while_paused(self):
+        self.assertEqual(self.p.XPluginEnable(), 1)
+        self.xp.getDatai.return_value = 1
+        self.values["latitude"] = float("nan")
+        self.assertEqual(self.p.read_nmea(), (b"", " | Invalid position"))
+        self.values["latitude"] = 42
+        data, status = self.p.read_nmea()
+        self.assertIn(b"4200.0000,N", data)
+        self.assertEqual(status, " | Paused")
+
+    def test_busy_port_can_retry(self):
+        with socket.create_server(("127.0.0.1", 0)) as busy:
+            plugin.PORT = busy.getsockname()[1]
+            self.assertEqual(self.p.XPluginEnable(), 1)
+            self.assertIsNone(self.p.server)
+            self.xp.scheduleFlightLoop.assert_not_called()
+        self.p.toggle(None, "toggle")
+        self.assertIsNotNone(self.p.server)
+
+    def test_pause_resume_and_true_heading(self):
+        self.assertEqual(self.p.XPluginEnable(), 1)
+        listener = self.p.server.listener
+        with socket.create_connection(listener.getsockname(), 1) as client:
+            self.assertTrue(select.select([listener], [], [], 1)[0])
+            with client.makefile("rb") as stream:
+                def read_fix():
+                    self.assertEqual(self.tick(), plugin.INTERVAL)
+                    return b"".join(stream.readline() for _ in range(10))
+
+                live = read_fix()
+                self.assertIn(b"GPHDT,090.0,T*", live)
+                self.assertIn(b"GPVTG,080.0,T,,M,100.0,N", live)
+                self.values["latitude"] = 10
+                self.xp.getDatai.return_value = 1
+                paused = read_fix()
+                self.assertIn(b"5530.0000,S", paused)
+                self.assertIn(b"GPVTG,,T,,M,0.0,N,0.0,K", paused)
+                self.xp.getDatai.return_value = 0
+                self.assertIn(b"1000.0000,N", read_fix())
+        self.xp.getDatai.assert_called_with("sim/time/paused")
+        self.xp.getDataf.assert_any_call("sim/flightmodel/position/true_psi")
