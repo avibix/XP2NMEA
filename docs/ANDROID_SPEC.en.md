@@ -2,7 +2,7 @@
 
 [Russian version](./ANDROID_SPEC.ru.md)
 
-Replace GPS Connector for X-Plane 12. Stream simulated aircraft positions to Android apps that accept mock locations. **Start once; keep publishing while minimized or locked; reconnect automatically.** No internet, cloud, root or terminal app required. Manual TCP works with the existing [plugin](./PI_XP2NMEA.py); discovery requires a plugin update. Simulation only.
+Replace GPS Connector for X-Plane 12. Stream simulated aircraft positions to Android apps that accept mock locations. **Start once; keep publishing while minimized or locked; reconnect automatically.** No internet, cloud, root or terminal app required. Manual TCP works with the existing [plugin](../plugin/PI_XP2NMEA.py); discovery is available since plugin 2.0.0. Simulation only.
 
 ## 1. Stack
 

@@ -1,4 +1,5 @@
 """X-Plane 12 -> NMEA 0183 over TCP. Target: XPPython3 4.8.0."""
+import json
 import math
 import socket
 import time
@@ -7,7 +8,9 @@ from datetime import datetime, timezone
 
 from XPPython3 import xp
 
-VERSION = "2.0.0-alpha.2"
+VERSION = "2.0.0"
+DISCOVERY_ADDRESS = ("255.255.255.255", 10111)
+DISCOVERY_INTERVAL = 3.0
 PORT = 10110
 INTERVAL = 0.1
 MAX_CLIENTS = 8
@@ -94,6 +97,25 @@ class Server:
         self.ip = local_ip()
         self.listener = socket.create_server((host, port), backlog=MAX_CLIENTS)
         self.listener.setblocking(False)
+        self.next_beacon = 0.0
+        self.beacon = json.dumps({
+            "service": "XP2NMEA", "version": VERSION,
+            "port": self.listener.getsockname()[1], "simulator": "X-Plane 12",
+        }).encode("utf-8")
+
+    def announce(self):
+        now = time.monotonic()
+        if now < self.next_beacon:
+            return
+        self.next_beacon = now + DISCOVERY_INTERVAL
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+                udp.setblocking(False)
+                udp.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                udp.sendto(self.beacon, DISCOVERY_ADDRESS)
+        except OSError:
+            # Discovery is optional. Retry next interval without interrupting TCP.
+            pass
 
     def accept_client(self):
         try:
@@ -252,6 +274,7 @@ class PythonInterface:
             return 0.0
         suffix = ""
         try:
+            self.server.announce()
             self.server.accept_client()
             if self.server.clients:
                 data, suffix = self.read_nmea()

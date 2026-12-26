@@ -1,3 +1,4 @@
+import json
 import select
 import socket
 import sys
@@ -113,7 +114,7 @@ class LifecycleTests(unittest.TestCase):
                                 "hpath", "true_psi"), VALUES))
         self.xp.getDatad.side_effect = self.xp.getDataf.side_effect = (
             lambda path: self.values[path.split("/")[-1]])
-        overrides = patch.multiple(plugin, xp=self.xp, PORT=0,
+        overrides = patch.multiple(plugin, xp=self.xp, PORT=0, DISCOVERY_ADDRESS=("127.0.0.1", 10111),
                                    Server=partial(plugin.Server, host="127.0.0.1"))
         overrides.start()
         self.addCleanup(overrides.stop)
@@ -123,6 +124,31 @@ class LifecycleTests(unittest.TestCase):
 
     def tick(self):
         return self.p.tick(0, 0, 0, None)
+
+    def test_idle_discovery(self):
+        self.assertEqual(self.p.XPluginEnable(), 1)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as receiver:
+            receiver.bind(("127.0.0.1", 0))
+            receiver.settimeout(1)
+            with patch.object(plugin, "DISCOVERY_ADDRESS", receiver.getsockname()), \
+                    patch.object(plugin.time, "monotonic", side_effect=[10, 12.9, 13]):
+                self.tick()
+                self.assertEqual(json.loads(receiver.recv(1024)), {
+                    "service": "XP2NMEA", "version": "2.0.0", "simulator": "X-Plane 12",
+                    "port": self.p.server.listener.getsockname()[1],
+                })
+                self.tick()
+                self.assertFalse(select.select([receiver], [], [], 0)[0])
+                self.tick()
+                self.assertEqual(receiver.recv(1024), self.p.server.beacon)
+
+    def test_discovery_failure_keeps_tcp_running(self):
+        self.assertEqual(self.p.XPluginEnable(), 1)
+        with patch.object(socket, "socket", side_effect=OSError("UDP unavailable")):
+            self.assertEqual(self.tick(), plugin.INTERVAL)
+        with socket.create_connection(self.p.server.listener.getsockname(), 1) as client:
+            self.tick()
+            self.assertTrue(client.recv(1024).startswith(b"$GPRMC"))
 
     def test_idle_stop_restart_and_reenable(self):
         for _ in range(2):
