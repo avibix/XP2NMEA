@@ -3,14 +3,13 @@ import select
 import socket
 import sys
 import unittest
-from datetime import datetime, timezone
 from functools import partial
 from unittest.mock import Mock, call, patch
 
 with patch.dict(sys.modules, {"XPPython3": Mock()}):
     import PI_XP2NMEA as plugin
 
-NOW = datetime(2026, 12, 26, 13, 30, 45, 120000, timezone.utc)
+NOW = "133045.12"
 VALUES = (-55.5, -37.25, 1000, 51.44444, 80, 90, 83, 1000)
 
 
@@ -19,7 +18,7 @@ class NmeaTests(unittest.TestCase):
         self.assertEqual(plugin.sentence("GPGLL,4916.45,N,12311.12,W,225444,A"),
                          "$GPGLL,4916.45,N,12311.12,W,225444,A*31\r\n")
         data = plugin.nmea(NOW, *VALUES)
-        self.assertIn(b"GLRMC,133045.12,A,5530.0000,S,03715.0000,W,100.0,080.0,261226,7.00,E*", data)
+        self.assertIn(b"GLRMC,133045.12,A,5530.0000,S,03715.0000,W,100.0,080.0,,7.00,E*", data)
         self.assertIn(b"GLGLL,5530.0000,S,03715.0000,W,133045.12,A*", data)
         self.assertIn(b"GLVTG,080.0,T,073.0,M,100.0,N", data)
         self.assertIn(b"GPHDT,090.0,T*", data)
@@ -39,7 +38,7 @@ class NmeaTests(unittest.TestCase):
 
     def test_north_crossing_and_descent(self):
         data = plugin.nmea(NOW, 0, 0, 0, 10, 358, 357, 2, -500)
-        self.assertIn(b",261226,5.00,W*", data)
+        self.assertIn(b",,5.00,W*", data)
         self.assertIn(b"GLVTG,358.0,T,003.0,M,", data)
         self.assertIn(b"PGRMV,-0.35,9.99,-2.54*", data)
 
@@ -138,6 +137,7 @@ class LifecycleTests(unittest.TestCase):
         self.xp.getDatai.return_value = 0
         self.values = dict(zip(("latitude", "longitude", "elevation", "groundspeed",
                                 "hpath", "true_psi", "magpsi", "vh_ind_fpm"), VALUES))
+        self.values["zulu_time_sec"] = 48645.12
         self.xp.getDatad.side_effect = self.xp.getDataf.side_effect = (
             lambda path: self.values[path.split("/")[-1]])
         overrides = patch.multiple(plugin, xp=self.xp, PORT=0, DISCOVERY_ADDRESS=("127.0.0.1", 10111),
@@ -232,6 +232,27 @@ class LifecycleTests(unittest.TestCase):
         self.xp.destroyFlightLoop.assert_called_once()
         self.xp.removeMenuItem.assert_called_once()
 
+    def test_simulator_utc_midnight_and_time_changes(self):
+        self.assertEqual(self.p.XPluginEnable(), 1)
+        for seconds, expected in [(86399.9921875, b"235959.99"), (0.0, b"000000.00"),
+                                  (59.999, b"000100.00"), (48645.12, b"133045.12"),
+                                  (3600.01, b"010000.01")]:
+            with self.subTest(seconds=seconds):
+                self.values["zulu_time_sec"] = seconds
+                data, status = self.p.read_nmea()
+                self.assertEqual(status, "")
+                rmc, gga, gll = [line.split(b",") for line in data.splitlines()[:3]]
+                self.assertEqual([rmc[1], gga[1], gll[5]], [expected] * 3)
+        self.xp.getDataf.assert_any_call("sim/time/zulu_time_sec")
+
+    def test_invalid_simulator_utc_has_no_system_fallback(self):
+        self.assertEqual(self.p.XPluginEnable(), 1)
+        for seconds in (-1, 86400, float("nan"), float("inf")):
+            self.values["zulu_time_sec"] = seconds
+            self.assertEqual(self.p.read_nmea(), (b"", " | Invalid simulator UTC"))
+        self.values["zulu_time_sec"] = 1.25
+        self.assertIn(b"$GLRMC,000001.25,", self.p.read_nmea()[0])
+
     def test_recover_invalid_position_while_paused(self):
         self.assertEqual(self.p.XPluginEnable(), 1)
         self.xp.getDatai.return_value = 1
@@ -262,6 +283,7 @@ class LifecycleTests(unittest.TestCase):
                     return b"".join(stream.readline() for _ in range(12))
 
                 live = read_fix()
+                self.assertIn(b"$GLRMC,133045.12,", live)
                 self.assertIn(b"GPHDT,090.0,T*", live)
                 self.assertIn(b"GLVTG,080.0,T,073.0,M,100.0,N", live)
                 self.assertIn(b"PGRMV,50.66,8.93,5.08*", live)
@@ -270,6 +292,9 @@ class LifecycleTests(unittest.TestCase):
                 self.values["magpsi"] = 99
                 self.xp.getDatai.return_value = 1
                 paused = read_fix()
+                self.assertIn(b"$GLRMC,133045.12,", paused)
+                self.values["zulu_time_sec"] = 7200.5
+                self.assertIn(b"$GLRMC,020000.50,", read_fix())
                 self.assertIn(b"5530.0000,S", paused)
                 self.assertIn(b"GLVTG,,T,,M,0.0,N,0.0,K", paused)
                 self.assertIn(b"GPHDM,083.0,M*", paused)

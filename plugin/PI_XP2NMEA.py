@@ -4,7 +4,6 @@ import math
 import socket
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
 
 from XPPython3 import xp
 
@@ -51,14 +50,23 @@ def angle(degrees):
     return f"{round(degrees, 1) % 360:05.1f}"
 
 
-def nmea(now, lat, lon, altitude, speed, track, heading, magnetic_heading, vsi_fpm):
+def utc_stamp(seconds):
+    if not 0 <= seconds < 86400:
+        return None
+    # Round the float DataRef once, without advancing the date before midnight.
+    whole, hundredths = divmod(min(round(seconds * 100), 8639999), 100)
+    hours, remainder = divmod(whole, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    return f"{hours:02d}{minutes:02d}{seconds:02d}.{hundredths:02d}"
+
+
+def nmea(stamp, lat, lon, altitude, speed, track, heading, magnetic_heading, vsi_fpm):
     if not all(map(math.isfinite, (lat, lon, altitude, speed, track, heading,
                                    magnetic_heading, vsi_fpm))):
         return b""
     if abs(lat) > 90 or abs(lon) > 180 or speed < 0:
         return b""
 
-    stamp = now.strftime("%H%M%S.%f")[:9]
     pos = coordinate(lat, 2, "NS") + "," + coordinate(lon, 3, "EW")
     knots = speed * 3600 / 1852
     # East-positive declination, including when headings straddle north.
@@ -70,7 +78,8 @@ def nmea(now, lat, lon, altitude, speed, track, heading, magnetic_heading, vsi_f
     east, north = speed * math.sin(radians), speed * math.cos(radians)
     up = vsi_fpm * 0.3048 / 60
     lines = [
-        f"GLRMC,{stamp},A,{pos},{knots:.1f},{course},{now:%d%m%y},{abs(variation):.2f},{direction}",
+        # RMC requires DDMMYY; X-Plane does not expose a simulation year.
+        f"GLRMC,{stamp},A,{pos},{knots:.1f},{course},,{abs(variation):.2f},{direction}",
         f"GLGGA,{stamp},{pos},1,10,0.9,{altitude:.1f},M,,M,,",
         f"GLGLL,{pos},{stamp},A",
         f"GLVTG,{course},T,{magnetic_course},M,{knots:.1f},N,{speed * 3.6:.1f},K",
@@ -202,6 +211,7 @@ class PythonInterface:
     def XPluginEnable(self):
         self.refs = {key: xp.findDataRef(POSITION + key) for key in FIELDS}
         self.refs["paused"] = xp.findDataRef("sim/time/paused")
+        self.refs["zulu_time_sec"] = xp.findDataRef("sim/time/zulu_time_sec")
         for key, ref in self.refs.items():
             if ref is None:
                 log(f"Missing DataRef: {key}")
@@ -271,6 +281,9 @@ class PythonInterface:
 
     def read_nmea(self):
         ref = self.refs
+        stamp = utc_stamp(xp.getDataf(ref["zulu_time_sec"]))
+        if stamp is None:
+            return b"", " | Invalid simulator UTC"
         paused = xp.getDatai(ref["paused"])
         if not paused or self.fix is None:
             self.fix = (xp.getDatad(ref["latitude"]), xp.getDatad(ref["longitude"]),
@@ -280,8 +293,7 @@ class PythonInterface:
         speed = 0.0 if paused else xp.getDataf(ref["groundspeed"])
         track = 0.0 if paused else xp.getDataf(ref["hpath"])
         vsi_fpm = 0.0 if paused else xp.getDataf(ref["vh_ind_fpm"])
-        data = nmea(datetime.now(timezone.utc), lat, lon, alt, speed, track, heading,
-                    magnetic_heading, vsi_fpm)
+        data = nmea(stamp, lat, lon, alt, speed, track, heading, magnetic_heading, vsi_fpm)
         if not data:
             self.fix = None
             return b"", " | Invalid position"

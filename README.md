@@ -55,7 +55,9 @@ The plugin logs connection events, not coordinates.
 - **Clients** counts TCP connections, not successful GPS fixes. Check the parking position
   and watch the aircraft move on the map while taxiing.
 - **Paused:** the plugin keeps the connection and last position, reports zero speed,
-  blank track and current system UTC. Check that movement resumes after unpausing.
+  blank track and X-Plane UTC. If the simulator clock stops, timestamps repeat.
+  The Android app ignores duplicate fixes, pauses publication after 2 seconds and
+  attempts to reconnect after 5 seconds without a fresh fix.
 - **Invalid position:** no new messages are generated until input data is valid again.
 - If the menu is missing, check `XPPython3Log.txt` in the X-Plane 12 root directory.
   For a busy port, stop the other server and select **Start server**.
@@ -68,7 +70,9 @@ The plugin logs connection events, not coordinates.
 
 - TCP 10110 · up to 8 clients · target 10 Hz (frame dependent) · ASCII · XOR checksum · CRLF
 - 12 sentences per fix: GLRMC, GLGGA, GLGLL, GLVTG, GPHDT, GPHDM, PGRMZ, PGRMV, GLGSA, GLGSV × 3.
-- System UTC, not simulator time. Simulated GLONASS: 10 satellites (IDs 65–74), 3D fix, PDOP/HDOP/VDOP 1.5/0.9/1.2.
+- RMC, GGA and GLL share one X-Plane UTC timestamp (`sim/time/zulu_time_sec`) in hundredths of a second, e.g. `133045.12`. Invalid simulator time skips the update; the plugin never substitutes the computer clock.
+- The RMC date field is empty because X-Plane does not expose a simulation year for the full DDMMYY date.
+- Simulated GLONASS: 10 satellites (IDs 65–74), 3D fix, PDOP/HDOP/VDOP 1.5/0.9/1.2.
 - HDT/HDM: true and magnetic headings (`true_psi` and `magpsi`). RMC includes magnetic variation. VTG reports true track (`hpath`) and magnetic track.
 - MSL altitude: GGA (m), PGRMZ (ft). PGRMV: east, north and up velocities in m/s (vertical speed converted from `vh_ind_fpm`).
 
