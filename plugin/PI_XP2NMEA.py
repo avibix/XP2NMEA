@@ -12,6 +12,7 @@ DISCOVERY_ADDRESS = ("255.255.255.255", 10111)
 DISCOVERY_INTERVAL = 3.0
 PORT = 10110
 INTERVAL = 0.1
+UTC_HUNDREDTHS = False  # Whole seconds for the ProNebo compatibility test.
 MAX_CLIENTS = 8
 WRITE_TIMEOUT = 5.0
 POSITION = "sim/flightmodel/position/"
@@ -53,11 +54,15 @@ def angle(degrees):
 def utc_stamp(seconds):
     if not 0 <= seconds < 86400:
         return None
-    # Round the float DataRef once, without advancing the date before midnight.
-    whole, hundredths = divmod(min(round(seconds * 100), 8639999), 100)
+    if UTC_HUNDREDTHS:
+        # Round once, without advancing the date before midnight.
+        whole, hundredths = divmod(min(round(seconds * 100), 8639999), 100)
+        fraction = f".{hundredths:02d}"
+    else:
+        whole, fraction = int(seconds), ""
     hours, remainder = divmod(whole, 3600)
     minutes, seconds = divmod(remainder, 60)
-    return f"{hours:02d}{minutes:02d}{seconds:02d}.{hundredths:02d}"
+    return f"{hours:02d}{minutes:02d}{seconds:02d}{fraction}"
 
 
 def nmea(stamp, lat, lon, altitude, speed, track, heading, magnetic_heading, vsi_fpm):

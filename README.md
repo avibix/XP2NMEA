@@ -70,7 +70,8 @@ The plugin logs connection events, not coordinates.
 
 - TCP 10110 · up to 8 clients · target 10 Hz (frame dependent) · ASCII · XOR checksum · CRLF
 - 12 sentences per fix: GLRMC, GLGGA, GLGLL, GLVTG, GPHDT, GPHDM, PGRMZ, PGRMV, GLGSA, GLGSV × 3.
-- RMC, GGA and GLL share one X-Plane UTC timestamp (`sim/time/zulu_time_sec`) in hundredths of a second, e.g. `133045.12`. Invalid simulator time skips the update; the plugin never substitutes the computer clock.
+- For the ProNebo test, RMC, GGA and GLL share a whole-second X-Plane UTC timestamp (`sim/time/zulu_time_sec`), e.g. `133045`. Invalid simulator time skips the update; the plugin never substitutes the computer clock.
+- The Android client drops duplicate timestamps, accepting one fix per second at 1× speed. To restore hundredths, set `UTC_HUNDREDTHS = True` in the [plugin](plugin/PI_XP2NMEA.py) and reload it. Mock locations use the phone clock, not NMEA UTC.
 - The RMC date field is empty because X-Plane does not expose a simulation year for the full DDMMYY date.
 - Simulated GLONASS: 10 satellites (IDs 65–74), 3D fix, PDOP/HDOP/VDOP 1.5/0.9/1.2.
 - HDT/HDM: true and magnetic headings (`true_psi` and `magpsi`). RMC includes magnetic variation. VTG reports true track (`hpath`) and magnetic track.

@@ -9,7 +9,7 @@ from unittest.mock import Mock, call, patch
 with patch.dict(sys.modules, {"XPPython3": Mock()}):
     import PI_XP2NMEA as plugin
 
-NOW = "133045.12"
+NOW = "133045"
 VALUES = (-55.5, -37.25, 1000, 51.44444, 80, 90, 83, 1000)
 
 
@@ -18,8 +18,8 @@ class NmeaTests(unittest.TestCase):
         self.assertEqual(plugin.sentence("GPGLL,4916.45,N,12311.12,W,225444,A"),
                          "$GPGLL,4916.45,N,12311.12,W,225444,A*31\r\n")
         data = plugin.nmea(NOW, *VALUES)
-        self.assertIn(b"GLRMC,133045.12,A,5530.0000,S,03715.0000,W,100.0,080.0,,7.00,E*", data)
-        self.assertIn(b"GLGLL,5530.0000,S,03715.0000,W,133045.12,A*", data)
+        self.assertIn(b"GLRMC,133045,A,5530.0000,S,03715.0000,W,100.0,080.0,,7.00,E*58", data)
+        self.assertIn(b"GLGLL,5530.0000,S,03715.0000,W,133045,A*3A", data)
         self.assertIn(b"GLVTG,080.0,T,073.0,M,100.0,N", data)
         self.assertIn(b"GPHDT,090.0,T*", data)
         self.assertIn(b"GPHDM,083.0,M*", data)
@@ -232,11 +232,16 @@ class LifecycleTests(unittest.TestCase):
         self.xp.destroyFlightLoop.assert_called_once()
         self.xp.removeMenuItem.assert_called_once()
 
+    @patch.object(plugin, "UTC_HUNDREDTHS", True)
+    def test_optional_hundredths(self):
+        self.assertEqual(plugin.utc_stamp(48645.12), "133045.12")
+        self.assertEqual(plugin.utc_stamp(59.999), "000100.00")
+
     def test_simulator_utc_midnight_and_time_changes(self):
         self.assertEqual(self.p.XPluginEnable(), 1)
-        for seconds, expected in [(86399.9921875, b"235959.99"), (0.0, b"000000.00"),
-                                  (59.999, b"000100.00"), (48645.12, b"133045.12"),
-                                  (3600.01, b"010000.01")]:
+        for seconds, expected in [(86399.9921875, b"235959"), (0.0, b"000000"),
+                                  (59.999, b"000059"), (48645.12, b"133045"),
+                                  (3600.01, b"010000")]:
             with self.subTest(seconds=seconds):
                 self.values["zulu_time_sec"] = seconds
                 data, status = self.p.read_nmea()
@@ -251,7 +256,7 @@ class LifecycleTests(unittest.TestCase):
             self.values["zulu_time_sec"] = seconds
             self.assertEqual(self.p.read_nmea(), (b"", " | Invalid simulator UTC"))
         self.values["zulu_time_sec"] = 1.25
-        self.assertIn(b"$GLRMC,000001.25,", self.p.read_nmea()[0])
+        self.assertIn(b"$GLRMC,000001,", self.p.read_nmea()[0])
 
     def test_recover_invalid_position_while_paused(self):
         self.assertEqual(self.p.XPluginEnable(), 1)
@@ -283,7 +288,7 @@ class LifecycleTests(unittest.TestCase):
                     return b"".join(stream.readline() for _ in range(12))
 
                 live = read_fix()
-                self.assertIn(b"$GLRMC,133045.12,", live)
+                self.assertIn(b"$GLRMC,133045,", live)
                 self.assertIn(b"GPHDT,090.0,T*", live)
                 self.assertIn(b"GLVTG,080.0,T,073.0,M,100.0,N", live)
                 self.assertIn(b"PGRMV,50.66,8.93,5.08*", live)
@@ -292,9 +297,9 @@ class LifecycleTests(unittest.TestCase):
                 self.values["magpsi"] = 99
                 self.xp.getDatai.return_value = 1
                 paused = read_fix()
-                self.assertIn(b"$GLRMC,133045.12,", paused)
+                self.assertIn(b"$GLRMC,133045,", paused)
                 self.values["zulu_time_sec"] = 7200.5
-                self.assertIn(b"$GLRMC,020000.50,", read_fix())
+                self.assertIn(b"$GLRMC,020000,", read_fix())
                 self.assertIn(b"5530.0000,S", paused)
                 self.assertIn(b"GLVTG,,T,,M,0.0,N,0.0,K", paused)
                 self.assertIn(b"GPHDM,083.0,M*", paused)
