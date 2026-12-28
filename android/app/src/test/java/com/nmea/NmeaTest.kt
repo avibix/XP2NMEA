@@ -1,5 +1,6 @@
 package com.nmea
 
+import java.time.Instant
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -8,8 +9,9 @@ internal fun sentence(body: String): String {
     return "$" + body + "*" + "%02X".format(xor) + "\r\n"
 }
 
-internal fun rmc(time: String = "113000.1", speed: String = "10", track: String = "087.5") =
-    sentence("GNRMC,$time,A,4730.0000,S,03915.0000,W,$speed,$track,010126,,,A")
+internal fun rmc(time: String = "113000.1", speed: String = "10", track: String = "087.5",
+                 date: String = "010126") =
+    sentence("GNRMC,$time,A,4730.0000,S,03915.0000,W,$speed,$track,$date,,,A")
 internal fun gga(time: String = "113000.1", altitude: String = "240.5", geoid: String = "") =
     sentence("GLGGA,$time,4730.0000,S,03915.0000,W,1,10,1.0,$altitude,M,$geoid,M,,")
 
@@ -42,6 +44,44 @@ class NmeaTest : Sentences {
         assertEquals(92.0, degrees)
         assertEquals(3, dimension)
         assertEquals(0, bad)
+    }
+
+    @Test fun pluginPacketKeepsUtcAndHundredths() {
+        send("\$GLRMC,133045.12,A,5530.0000,S,03715.0000,W,100.0,080.0,261226,7.00,E*76\r\n" +
+             "\$PGRMV,50.66,8.93,5.08*56\r\n" +
+             "\$PGRME,4.5,M,6.0,M,7.5,M*2B\r\n" +
+             "\$PTNL,GGK,133045.12,122626,5530.0000,S,03715.0000,W,1,10,1.5,EHT987.75,M*40\r\n" +
+             "\$GLGGA,133045.12,5530.0000,S,03715.0000,W,1,10,0.9,1000.00,M,-12.25,M,,*6F\r\n")
+        val fix = fixes.single()
+        assertEquals(Instant.parse("2026-12-26T13:30:45.120Z").toEpochMilli(), fix.utcMillis)
+        assertEquals(5.08, fix.climb)
+        assertEquals(4.5, fix.accuracy)
+        assertEquals(6.0, fix.verticalAccuracy)
+        assertEquals(987.75, fix.ellipsoid)
+        assertEquals(-12.25, fix.separation)
+        assertEquals(0, bad)
+    }
+
+    @Test fun midnightAndSameTimeOnDifferentDates() {
+        send(rmc("235959.99", date = "311225") + gga("235959.99"))
+        send(gga("000000.00") + rmc("000000.00"))
+        send(rmc("000000.00") + gga("000000.00"))
+        send(rmc("000000.00", date = "020126") + gga("000000.00"))
+        assertEquals(3, fixes.size)
+        assertEquals(10L, fixes[1].utcMillis!! - fixes[0].utcMillis!!)
+        assertEquals(86400000L, fixes[2].utcMillis!! - fixes[1].utcMillis!!)
+    }
+
+    @Test fun invalidDatesRejectedAndLegacyTimePreserved() {
+        for (date in listOf("290226", "310426", "0101", "abcdef")) {
+            send(rmc(date = date) + gga())
+        }
+        assertTrue(fixes.isEmpty())
+        send(rmc("060708.1", date = "") + gga("060708.1"))
+        assertEquals("060708.1", fixes.single().utc)
+        assertNull(fixes.single().utcMillis)
+        send(rmc("060709", date = "290224") + gga("060709"))
+        assertEquals(Instant.parse("2024-02-29T06:07:09Z").toEpochMilli(), fixes.last().utcMillis)
     }
 
     @Test fun badXorHexAndOversizeDiscardUntilLf() {
@@ -82,7 +122,8 @@ class NmeaTest : Sentences {
         send(rmc(speed = "0", track = "") + gga(geoid = "-21.5"))
         assertEquals(0.0, fixes.single().speedMps, 0.0)
         assertNull(fixes.single().track)
-        assertEquals(219.0, fixes.single().ellipsoid)
+        assertEquals(-21.5, fixes.single().separation)
+        assertNull(fixes.single().ellipsoid)
         send(rmc("113001") + gga("113001", ""))
         assertNull(fixes.last().msl)
     }
@@ -99,14 +140,25 @@ class NmeaTest : Sentences {
         assertTrue(fixes.isEmpty())
     }
 
-    @Test fun climbOverTwoSecondsAndGapReset() {
-        val climb = ClimbRate()
-        assertNull(climb.sample(0, 100.0))
-        assertNull(climb.sample(1000, 110.0))
-        assertEquals(5.0, climb.sample(2000, 110.0))
-        assertEquals(-5.0, climb.sample(3000, 100.0))
-        assertNull(climb.sample(5100, 120.0))
-        assertNull(climb.sample(5200, null))
+    @Test fun extensionsNeverLeakBetweenFixes() {
+        val velocity = sentence("PGRMV,0.0,0.0,-1.25")
+        val error = sentence("PGRME,1.7,M,2.3,M,2.9,M")
+        send(rmc() + velocity + error + gga())
+        assertEquals(-1.25, fixes.single().climb)
+        assertEquals(1.7, fixes.single().accuracy)
+        send(rmc("113001") + sentence("PTNL,GGK,113000,010126,4730.0000,S,03915.0000,W,1,10,1.5,EHT99,M") +
+            gga("113001"))
+        assertNull(fixes.last().ellipsoid)
+        assertNull(fixes.last().climb)
+        assertNull(fixes.last().accuracy)
+        send(rmc("113002") + velocity + error)
+        reader.resetConnection()
+        send(velocity + error + rmc("113003") + gga("113003"))
+        assertNull(fixes.last().climb)
+        assertNull(fixes.last().accuracy)
+        send(rmc("113004") + sentence("PGRMV,1,2,NaN") + sentence("PGRME,9,F,10,M,12,M") + gga("113004"))
+        assertNull(fixes.last().climb)
+        assertNull(fixes.last().accuracy)
     }
 
     @Test fun endpointAndDiscoveryExpiry() {

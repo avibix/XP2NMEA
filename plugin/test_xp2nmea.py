@@ -9,22 +9,30 @@ from unittest.mock import Mock, call, patch
 with patch.dict(sys.modules, {"XPPython3": Mock()}):
     import PI_XP2NMEA as plugin
 
-NOW = "133045"
+NOW = "133045.12"
 VALUES = (-55.5, -37.25, 1000, 51.44444, 80, 90, 83, 1000)
 
 
 class NmeaTests(unittest.TestCase):
+    def test_calendar_boundaries(self):
+        self.assertEqual(plugin.rmc_date(2024, 2, 29, 0), "290224")
+        self.assertIsNone(plugin.rmc_date(2026, 2, 29, 0))
+        self.assertEqual(plugin.rmc_date(2026, 1, 1, 82800, 7200), "311225")
+        self.assertEqual(plugin.rmc_date(2026, 12, 31, 3600, 75600), "010127")
+        self.assertIsNone(plugin.rmc_date(2026, 1, 1, 0, float("nan")))
+
     def test_sentences(self):
         self.assertEqual(plugin.sentence("GPGLL,4916.45,N,12311.12,W,225444,A"),
                          "$GPGLL,4916.45,N,12311.12,W,225444,A*31\r\n")
-        data = plugin.nmea(NOW, *VALUES)
-        self.assertIn(b"GLRMC,133045,A,5530.0000,S,03715.0000,W,100.0,080.0,,7.00,E*58", data)
-        self.assertIn(b"GLGLL,5530.0000,S,03715.0000,W,133045,A*3A", data)
+        data = plugin.nmea(NOW, "261226", *VALUES)
+        self.assertIn(b"GLRMC,133045.12,A,5530.0000,S,03715.0000,W,100.0,080.0,261226,7.00,E*", data)
+        self.assertIn(b"GLGLL,5530.0000,S,03715.0000,W,133045.12,A*", data)
         self.assertIn(b"GLVTG,080.0,T,073.0,M,100.0,N", data)
         self.assertIn(b"GPHDT,090.0,T*", data)
         self.assertIn(b"GPHDM,083.0,M*", data)
         self.assertIn(b"PGRMV,50.66,8.93,5.08*", data)
-        self.assertIn(b"1000.0,M,", data)
+        self.assertIn(b"1000.00,M,,M,,", data)
+        self.assertIn(b"PGRME,4.5,M,6.0,M,7.5,M*", data)
         self.assertIn(b"PGRMZ,3281,f,3*", data)
         for line in data.splitlines(keepends=True):
             self.assertLessEqual(len(line), 82)
@@ -33,19 +41,33 @@ class NmeaTests(unittest.TestCase):
     def test_edges(self):
         self.assertEqual(plugin.coordinate(89.99999999, 2, "NS"), "9000.0000,N")
         for lat in (91, float("nan"), float("inf")):
-            self.assertEqual(plugin.nmea(NOW, lat, *VALUES[1:]), b"")
-        self.assertIn(b"GLVTG,,T,,M,", plugin.nmea(NOW, 0, 0, 0, 0, 10, 0, 0, 0))
+            self.assertEqual(plugin.nmea(NOW, "261226", lat, *VALUES[1:]), b"")
+        self.assertIn(b"GLVTG,,T,,M,", plugin.nmea(NOW, "261226", 0, 0, 0, 0, 10, 0, 0, 0))
+
+    def test_unavailable_wgs84_does_not_invent_zero_separation(self):
+        for height in (None, float("nan"), float("inf"), 0.0):
+            data = plugin.nmea(NOW, "261226", *VALUES, ellipsoid=height)
+            self.assertNotIn(b"PTNL,GGK", data)
+            self.assertIn(b"1000.00,M,,M,,", data)
+        data = plugin.nmea(NOW, "261226", *VALUES, ellipsoid=1000.0)
+        self.assertIn(b"1000.00,M,0.00,M,,", data)
+        self.assertIn(b"EHT1000.00,M*", data)
 
     def test_north_crossing_and_descent(self):
-        data = plugin.nmea(NOW, 0, 0, 0, 10, 358, 357, 2, -500)
-        self.assertIn(b",,5.00,W*", data)
+        data = plugin.nmea(NOW, "261226", 0, 0, 0, 10, 358, 357, 2, -500)
+        self.assertIn(b",261226,5.00,W*", data)
         self.assertIn(b"GLVTG,358.0,T,003.0,M,", data)
         self.assertIn(b"PGRMV,-0.35,9.99,-2.54*", data)
 
     def test_satellites_and_checksum(self):
-        lines = plugin.nmea(NOW, *VALUES).splitlines()
-        self.assertEqual(len(lines), 12)
+        lines = plugin.nmea(NOW, "261226", *VALUES, ellipsoid=987.75).splitlines()
+        self.assertEqual(len(lines), 14)
+        self.assertEqual([line.split(b",")[0] for line in lines[:5]],
+                         [b"$GLRMC", b"$PGRMV", b"$PGRME", b"$PTNL", b"$GLGGA"])
+        self.assertIn(b"PTNL,GGK,133045.12,122626,5530.0000,S,03715.0000,W,1,10,1.5,EHT987.75,M*", lines[3])
+        self.assertIn(b"1000.00,M,-12.25,M,,*", lines[4])
         for line in lines:
+            self.assertLessEqual(len(line) + 2, 82)
             body, checksum = line[1:].split(b"*")
             value = int(checksum, 16)
             for byte in body:
@@ -134,11 +156,11 @@ class LifecycleTests(unittest.TestCase):
         ])
         self.xp.findDataRef.side_effect = lambda name: name
         self.xp.appendMenuItem.side_effect = [4, 0, 1] * 2
-        self.xp.getDatai.return_value = 0
         self.values = dict(zip(("latitude", "longitude", "elevation", "groundspeed",
-                                "hpath", "true_psi", "magpsi", "vh_ind_fpm"), VALUES))
-        self.values["zulu_time_sec"] = 48645.12
-        self.xp.getDatad.side_effect = self.xp.getDataf.side_effect = (
+                                "hpath", "true_psi", "mag_psi", "vh_ind_fpm"), VALUES))
+        self.values.update(paused=0, zulu_time_sec=48645.12, zulu_day=26, zulu_month=12,
+                           ellipsoid_height=3400.0)
+        self.xp.getDatai.side_effect = self.xp.getDatad.side_effect = self.xp.getDataf.side_effect = (
             lambda path: self.values[path.split("/")[-1]])
         overrides = patch.multiple(plugin, xp=self.xp, PORT=0, DISCOVERY_ADDRESS=("127.0.0.1", 10111),
                                    Server=partial(plugin.Server, host="127.0.0.1"))
@@ -160,7 +182,7 @@ class LifecycleTests(unittest.TestCase):
                     patch.object(plugin.time, "monotonic", side_effect=[10, 12.9, 13]):
                 self.tick()
                 self.assertEqual(json.loads(receiver.recv(1024)), {
-                    "service": "XP2NMEA", "version": "2.0.0", "simulator": "X-Plane 12",
+                    "service": "XP2NMEA", "version": "2.1.0", "simulator": "X-Plane 12",
                     "port": self.p.server.listener.getsockname()[1],
                 })
                 self.tick()
@@ -232,23 +254,56 @@ class LifecycleTests(unittest.TestCase):
         self.xp.destroyFlightLoop.assert_called_once()
         self.xp.removeMenuItem.assert_called_once()
 
-    @patch.object(plugin, "UTC_HUNDREDTHS", True)
-    def test_optional_hundredths(self):
-        self.assertEqual(plugin.utc_stamp(48645.12), "133045.12")
-        self.assertEqual(plugin.utc_stamp(59.999), "000100.00")
+    @patch.object(plugin, "datetime")
+    def test_zulu_calendar_uses_only_pc_year(self, clock):
+        clock.now.return_value.year = 2026
+        self.assertEqual(self.p.XPluginEnable(), 1)
+        self.values.update(zulu_day=30, zulu_month=4, zulu_time_sec=86399.99)
+        self.assertIn(b",300426,7.00,E*", self.p.read_nmea()[0])
+        self.values.update(zulu_day=31)
+        self.assertEqual(self.p.read_nmea(), (b"", " | Invalid simulator date"))
+        self.values.update(zulu_day=1, zulu_month=5, zulu_time_sec=0.0)
+        self.assertIn(b",010526,7.00,E*", self.p.read_nmea()[0])
+        clock.now.assert_called_with(plugin.timezone.utc)
+
+    @patch.object(plugin, "datetime")
+    def test_legacy_calendar_with_local_midnight(self, clock):
+        clock.now.return_value.year = 2026
+        self.xp.findDataRef.side_effect = lambda path: None if path.endswith("zulu_day") else path
+        self.assertEqual(self.p.XPluginEnable(), 1)
+        self.values.update(current_day=1, current_month=5, local_time_sec=7200, zulu_time_sec=82800)
+        self.assertIn(b",300426,7.00,E*", self.p.read_nmea()[0])
+
+    def test_missing_ellipsoid_never_invents_geoid(self):
+        self.xp.findDataRef.side_effect = lambda name: None if name.endswith("ellipsoid_height") else name
+        self.assertEqual(self.p.XPluginEnable(), 1)
+        data, _ = self.p.read_nmea()
+        self.assertIn(b"1000.00,M,,M,,", data)
+        self.assertNotIn(b"PTNL,GGK", data)
 
     def test_simulator_utc_midnight_and_time_changes(self):
         self.assertEqual(self.p.XPluginEnable(), 1)
-        for seconds, expected in [(86399.9921875, b"235959"), (0.0, b"000000"),
-                                  (59.999, b"000059"), (48645.12, b"133045"),
-                                  (3600.01, b"010000")]:
+        for seconds, expected in [(86399.9921875, b"235959.99"), (0.0, b"000000.00"),
+                                  (59.999, b"000100.00"), (48645.12, b"133045.12"),
+                                  (3600.01, b"010000.01")]:
             with self.subTest(seconds=seconds):
                 self.values["zulu_time_sec"] = seconds
                 data, status = self.p.read_nmea()
                 self.assertEqual(status, "")
-                rmc, gga, gll = [line.split(b",") for line in data.splitlines()[:3]]
+                rmc, _, _, ggk, gga, gll = [line.split(b",") for line in data.splitlines()[:6]]
+                self.assertEqual(ggk[2], expected)
                 self.assertEqual([rmc[1], gga[1], gll[5]], [expected] * 3)
         self.xp.getDataf.assert_any_call("sim/time/zulu_time_sec")
+
+    def test_ten_distinct_fixes_per_simulator_second(self):
+        self.assertEqual(self.p.XPluginEnable(), 1)
+        for tick in range(10):
+            self.values["zulu_time_sec"] = 48645 + tick / 10
+            data, _ = self.p.read_nmea()
+            expected = f"133045.{tick}0".encode()
+            rmc, _, _, _, gga = data.splitlines()[:5]
+            self.assertEqual(rmc.split(b",")[1], expected)
+            self.assertEqual(gga.split(b",")[1], expected)
 
     def test_invalid_simulator_utc_has_no_system_fallback(self):
         self.assertEqual(self.p.XPluginEnable(), 1)
@@ -256,11 +311,11 @@ class LifecycleTests(unittest.TestCase):
             self.values["zulu_time_sec"] = seconds
             self.assertEqual(self.p.read_nmea(), (b"", " | Invalid simulator UTC"))
         self.values["zulu_time_sec"] = 1.25
-        self.assertIn(b"$GLRMC,000001,", self.p.read_nmea()[0])
+        self.assertIn(b"$GLRMC,000001.25,", self.p.read_nmea()[0])
 
     def test_recover_invalid_position_while_paused(self):
         self.assertEqual(self.p.XPluginEnable(), 1)
-        self.xp.getDatai.return_value = 1
+        self.values["paused"] = 1
         self.values["latitude"] = float("nan")
         self.assertEqual(self.p.read_nmea(), (b"", " | Invalid position"))
         self.values["latitude"] = 42
@@ -285,28 +340,33 @@ class LifecycleTests(unittest.TestCase):
             with client.makefile("rb") as stream:
                 def read_fix():
                     self.assertEqual(self.tick(), plugin.INTERVAL)
-                    return b"".join(stream.readline() for _ in range(12))
+                    return b"".join(stream.readline() for _ in range(14))
 
                 live = read_fix()
-                self.assertIn(b"$GLRMC,133045,", live)
+                self.assertIn(b"$GLRMC,133045.12,", live)
                 self.assertIn(b"GPHDT,090.0,T*", live)
                 self.assertIn(b"GLVTG,080.0,T,073.0,M,100.0,N", live)
                 self.assertIn(b"PGRMV,50.66,8.93,5.08*", live)
+                self.assertIn(b"1000.00,M,36.32,M,,", live)
+                self.assertIn(b"EHT1036.32,M*", live)
+                self.xp.getDatad.assert_any_call("sim/flightmodel2/position/ellipsoid_height")
                 check_satellites(self, live.splitlines())
                 self.values["latitude"] = 10
-                self.values["magpsi"] = 99
-                self.xp.getDatai.return_value = 1
+                self.values["mag_psi"] = 99
+                self.values["ellipsoid_height"] = 3300
+                self.values["paused"] = 1
                 paused = read_fix()
-                self.assertIn(b"$GLRMC,133045,", paused)
+                self.assertIn(b"$GLRMC,133045.12,", paused)
                 self.values["zulu_time_sec"] = 7200.5
-                self.assertIn(b"$GLRMC,020000,", read_fix())
+                self.assertIn(b"$GLRMC,020000.50,", read_fix())
                 self.assertIn(b"5530.0000,S", paused)
                 self.assertIn(b"GLVTG,,T,,M,0.0,N,0.0,K", paused)
                 self.assertIn(b"GPHDM,083.0,M*", paused)
+                self.assertIn(b"EHT1036.32,M*", paused)
                 self.assertIn(b"PGRMV,0.00,0.00,0.00*", paused)
-                self.xp.getDatai.return_value = 0
+                self.values["paused"] = 0
                 self.assertIn(b"1000.0000,N", read_fix())
-        self.xp.getDatai.assert_called_with("sim/time/paused")
+        self.xp.getDatai.assert_any_call("sim/time/paused")
         self.xp.getDataf.assert_any_call("sim/flightmodel/position/true_psi")
 
     def test_short_connection_leaves_diagnostics(self):

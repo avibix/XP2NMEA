@@ -51,7 +51,7 @@ One Activity, three lightweight views. Use this dashboard as the visual referenc
 └─────────────────────────────────┘
 ```
 
-- **Dashboard:** show GGA satellite count and MSL altitude in feet, RMC speed and track, HDT true heading and GSA fix dimension. Estimate vertical speed from consecutive MSL samples over 2 s; reset on gaps. Show `---` for unavailable values. Never infer 3D from a TCP connection. Show elapsed connection time and age of the latest valid fix.
+- **Dashboard:** show GGA satellite count and MSL altitude in feet, RMC speed and track, HDT true heading and GSA fix dimension. Display vertical speed from PGRMV field 3 (m/s). Show `---` for unavailable values. Never infer 3D from a TCP connection. Show elapsed connection time and age of the latest valid fix.
 - **NMEA:** recent sentences, UTC, checksum errors, publication counters and event log. **Settings** (also ⚙): endpoint and Android mock location setup. Switching views must not interrupt streaming.
 - Default: blank IP, port 10110. Validate PC IPv4 and port 1–65535. Save valid settings; lock fields during a session.
 - Start once. Stop works during retries. Reopening attaches to the running session, never starts another.
@@ -72,7 +72,7 @@ One Activity, three lightweight views. Use this dashboard as the visual referenc
 │  ┌───────────────────────────┐  │
 │  │ ● X-Plane 12              │  │
 │  │   192.168.0.10:10110      │  │
-│  │   XP2NMEA 2.0.0           │  │
+│  │   XP2NMEA 2.1.0           │  │
 │  └───────────────────────────┘  │
 │                                 │
 │  MANUAL CONNECTION              │
@@ -98,7 +98,7 @@ One Activity, three lightweight views. Use this dashboard as the visual referenc
 - While the TCP server is running, the updated plugin broadcasts the following UTF-8 JSON on the LAN every 3 s, even with no clients. Use nonblocking UDP, destination port **10111**. Advertise the actual plugin version and TCP port. Discovery errors must not stop TCP.
 
 ```json
-{"service":"XP2NMEA","version":"2.0.0","port":10110,"simulator":"X-Plane 12"}
+{"service":"XP2NMEA","version":"2.1.0","port":10110,"simulator":"X-Plane 12"}
 ```
 
 - Listen only while Settings is visible, discovery is on and LAN access is granted. No subnet scanning. Use the datagram source IPv4 and advertised TCP port. Ignore malformed packets, other services and invalid ports. Deduplicate by IP:port; expire after 10 s without a beacon.
@@ -122,11 +122,13 @@ One Activity, three lightweight views. Use this dashboard as the visual referenc
 ## 5. NMEA → Android
 
 - ASCII, CRLF, up to 10 fixes/s. Handle fragmented and coalesced TCP reads. Limit each line to 256 bytes; on overflow discard through LF. Validate XOR between `$` and `*` against two hex digits. Count and skip corrupt lines.
-- Pair RMC (status A) and GGA (quality > 0) by identical UTC in either order. Accept GP/GN/GL. Publish once per fix. Never mix timestamps. Explicit fix loss stops mocking immediately. Use HDT and GSA for display only; never require them for publication. Ignore remaining sentences.
+- Pair RMC (status A) and GGA (quality > 0) by identical UTC in either order. Accept GP/GN/GL. Publish once per fix. Never mix timestamps. Explicit fix loss stops mocking immediately. Use HDT and GSA for display only; never require them for publication. Ignore unsupported sentences.
 - Convert degrees/minutes to signed decimal degrees (S/W negative). Reject nonfinite or out-of-range values and invalid minutes. Speed: knots × 1852/3600 → m/s. Use RMC track, not heading. Omit blank bearing at rest, never substitute north. Accept fresh zero-speed fixes while paused.
-- GGA altitude is MSL in metres: use `setMslAltitudeMeters`. Only set ellipsoid altitude via `setAltitude` when geoid separation is known: MSL + separation. Current stream leaves separation blank; do not assume zero.
+- Plugin 2.1.0 sends RMC → PGRMV → PGRME → optional PTNL,GGK → GGA. The untimed Garmin fields belong only to the open RMC, never to a later fix. Use PGRMV field 3 for climb and PGRME fields 1/3 for horizontal/vertical errors in metres. Without an RMC date or horizontal accuracy, show data but do not mock.
+- Use GGA for MSL in metres and the EHT field of PTNL,GGK for WGS84 height, matching UTC, date (MMDDYY) and position against RMC. Never derive altitude on the phone. Omit unavailable fields.
 - User selects XP2NMEA under Android Developer Options → Select mock location app. Use LocationManager GPS test provider. Preserve mock flag. Check authorization at start and handle revocation.
-- For each fresh fix publish a GPS Location with coordinates, current system time and elapsedRealtimeNanos, nominal 5 m horizontal accuracy, speed, available altitude and track. Use NMEA UTC for pairing and display. Count only successful setTestProviderLocation calls.
+- For each fresh fix publish a GPS Location with coordinates, horizontal accuracy from PGRME, speed, available altitude and track. Count only successful setTestProviderLocation calls.
+- Set Location.time from the RMC date (DDMMYY) and fractional UTC time. Reject invalid dates and include the date in duplicate detection. Use device monotonic time only for elapsedRealtimeNanos, timeouts and arrival rate.
 - Test Pronebo and Aircom using system location, not their external GPS inputs. Other apps may also receive simulated positions. Apps rejecting mocks or using another source are not guaranteed to work.
 
 ## 6. Acceptance tests

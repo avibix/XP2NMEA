@@ -1,14 +1,26 @@
 package com.nmea
 
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
+import java.time.format.ResolverStyle
+import java.util.Locale
 import kotlin.math.abs
 
 data class Fix(
     val utc: String, val latitude: Double, val longitude: Double,
     val knots: Double, val track: Double?, val satellites: Int?,
-    val msl: Double?, val separation: Double?
+    val msl: Double?, val separation: Double?,
+    val utcDate: LocalDate?,
+    val ellipsoid: Double? = null, val climb: Double? = null,
+    val accuracy: Double? = null, val verticalAccuracy: Double? = null
 ) {
+    val utcMillis: Long? = utcDate?.atTime(
+        utc.substring(0, 2).toInt(), utc.substring(2, 4).toInt(), utc.substring(4, 6).toInt(),
+        utc.substringAfter('.', "").take(3).padEnd(3, '0').toInt() * 1_000_000
+    )?.toInstant(ZoneOffset.UTC)?.toEpochMilli()
     val speedMps get() = knots * 1852 / 3600
-    val ellipsoid get() = if (msl != null && separation != null) msl + separation else null
 }
 
 interface Sentences {
@@ -31,22 +43,32 @@ class Nmea(
         for (i in 0 until count) {
             val b = bytes[i]
             if (b == 10.toByte()) {
-                if (length > buffer.size) sink.line("[Line exceeds 256 bytes]", false)
-                else if (length > 0) parse(String(buffer, 0, length, Charsets.US_ASCII).removeSuffix("\r"))
+                if (length > buffer.size) {
+                    activeUtc = null
+                    sink.line("[Line exceeds 256 bytes]", false)
+                } else if (length > 0) parse(String(buffer, 0, length, Charsets.US_ASCII).removeSuffix("\r"))
                 length = 0
             } else if (length < buffer.size) buffer[length++] = b
             else length = buffer.size + 1
         }
     }
 
-    private data class Motion(val lat: Double, val lon: Double, val speed: Double, val track: Double?)
+    private class Motion(val lat: Double, val lon: Double, val speed: Double, val track: Double?,
+                         val date: LocalDate?) {
+        var climb: Double? = null
+        var accuracy: Double? = null
+        var verticalAccuracy: Double? = null
+        var ellipsoid: Double? = null
+    }
     private data class Height(val satellites: Int?, val msl: Double?, val geoid: Double?)
     private class Pairing(val started: Long, var motion: Motion? = null, var height: Height? = null)
     private val pending = linkedMapOf<String, Pairing>()
-    private val recent = ArrayDeque<String>()
+    private val recent = ArrayDeque<Pair<LocalDate?, String>>()
+    private var activeUtc: String? = null
 
     fun resetConnection() {
         length = 0
+        activeUtc = null
         pending.clear()
     }
 
@@ -64,13 +86,46 @@ class Nmea(
     }
 
     private fun parse(s: String) {
+        val previous = activeUtc
+        activeUtc = null
         val ok = checksum(s)
         sink.line(s, ok)
         if (!ok) return
         val f = s.substring(1, s.length - 3).split(',')
         val id = f.first()
-        if (id.length != 5 || id.take(2) !in talkers) return
         fun field(i: Int) = f.getOrNull(i).orEmpty()
+        // Garmin velocity and accuracy have no UTC. Only accept extensions
+        // immediately following a valid RMC in this connection, before its GGA.
+        if (id == "PGRMV" || id == "PGRME" || (id == "PTNL" && field(1) == "GGK")) {
+            val utc = previous ?: return
+            val pair = pending[utc] ?: return
+            if (now() - pair.started >= 2000) return
+            val motion = pair.motion ?: return
+            activeUtc = utc
+            when (id) {
+                "PGRMV" -> if (f.size == 4 && number(field(1)) != null && number(field(2)) != null) {
+                    motion.climb = number(field(3))?.takeIf { abs(it) <= 999.99 }
+                }
+                "PGRME" -> {
+                    fun error(i: Int) = number(field(i))?.takeIf {
+                        field(i + 1) == "M" && it in 0.0..999.9
+                    }
+                    motion.accuracy = error(1)
+                    motion.verticalAccuracy = error(3)
+                }
+                "PTNL" -> {
+                    val date = motion.date ?: return
+                    if (field(2) != utc || field(3) != ggkDate.format(date) ||
+                        coordinate(field(4), field(5), true) != motion.lat ||
+                        coordinate(field(6), field(7), false) != motion.lon ||
+                        (field(8).toIntOrNull() ?: 0) <= 0 ||
+                        !field(11).startsWith("EHT") || field(12) != "M") return
+                    motion.ellipsoid = number(field(11).drop(3))?.takeIf { abs(it) <= 1e6 }
+                }
+            }
+            return
+        }
+        if (id.length != 5 || id.take(2) !in talkers) return
         val kind = id.drop(2)
         when (kind) {
             "HDT" -> return sink.heading(if (field(2) == "T") angle(field(1)) else null)
@@ -85,7 +140,7 @@ class Nmea(
             return
         }
         val utc = field(1)
-        if (!time.matches(utc) || utc in recent) return
+        if (!time.matches(utc)) return
         val t = now()
         while (pending.isNotEmpty() && t - pending.values.first().started >= 2000) {
             pending.remove(pending.keys.first())
@@ -95,10 +150,12 @@ class Nmea(
             if (field(2) != "A") return
             val speed = number(field(7))?.takeIf { it in 0.0..Float.MAX_VALUE.toDouble() } ?: return
             val track = if (field(8).isEmpty()) null else angle(field(8)) ?: return
+            val date = if (field(9).isEmpty()) null else (parseDate(field(9)) ?: return)
             p.motion = Motion(
                 coordinate(field(3), field(4), true) ?: return,
-                coordinate(field(5), field(6), false) ?: return, speed, track
+                coordinate(field(5), field(6), false) ?: return, speed, track, date
             )
+            if (p.height == null) activeUtc = utc
         } else {
             if (quality == null || quality !in 1..9) return
             coordinate(field(2), field(3), true) ?: return
@@ -118,13 +175,27 @@ class Nmea(
             return
         }
         pending.remove(utc)
-        recent.addLast(utc)
+        val key = m.date to utc
+        if (key in recent) return
+        recent.addLast(key)
         if (recent.size > 64) recent.removeFirst()
-        sink.fix(Fix(utc, m.lat, m.lon, m.speed, m.track, h.satellites, h.msl, h.geoid))
+        sink.fix(Fix(utc, m.lat, m.lon, m.speed, m.track, h.satellites, h.msl, h.geoid, m.date,
+            m.ellipsoid, m.climb, m.accuracy, m.verticalAccuracy))
     }
 
     companion object {
         private val talkers = setOf("GP", "GN", "GL")
+        private val dateFormat = DateTimeFormatter.ofPattern("ddMMuu", Locale.ROOT)
+            .withResolverStyle(ResolverStyle.STRICT)
+        private val ggkDate = DateTimeFormatter.ofPattern("MMddyy", Locale.ROOT)
+
+        private fun parseDate(raw: String): LocalDate? {
+            return try {
+                LocalDate.parse(raw, dateFormat)
+            } catch (_: DateTimeParseException) {
+                null
+            }
+        }
         private val time = Regex("""(?:[01]\d|2[0-3])[0-5]\d[0-5]\d(?:\.\d+)?""")
         private val decimal = Regex("""-?\d+(?:\.\d+)?""")
         private fun number(s: String) = if (decimal.matches(s)) s.toDoubleOrNull()?.takeIf { it.isFinite() } else null
@@ -144,18 +215,5 @@ class Nmea(
                 else -> null
             }
         }
-    }
-}
-
-class ClimbRate {
-    private val samples = ArrayDeque<Pair<Long, Double>>()
-    fun reset() = samples.clear()
-    fun sample(ms: Long, altitude: Double?): Double? {
-        if (altitude == null || samples.isNotEmpty() && ms - samples.last().first >= 2000) reset()
-        if (altitude == null) return null
-        samples.addLast(ms to altitude)
-        while (samples.size > 2 && ms - samples[1].first >= 2000) samples.removeFirst()
-        val (start, height) = samples.first()
-        return if (ms - start >= 2000) (altitude - height) * 1000 / (ms - start) else null
     }
 }

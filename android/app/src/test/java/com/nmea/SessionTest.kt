@@ -11,6 +11,9 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
 
 class SessionTest {
+    private fun streamRmc(utc: String = "113000.1") = rmc(utc) +
+        sentence("PGRMV,1.00,2.50,-3.25") + sentence("PGRME,4.5,M,6.0,M,7.5,M")
+
     private class Output : GpsOutput {
         @Volatile var installed = false
         @Volatile var allowed = true
@@ -19,7 +22,7 @@ class SessionTest {
         override fun publish(value: Fix): Fix {
             if (broken) throw SecurityException()
             installed = true
-            return value.copy(separation = 10.0)
+            return value
         }
         override fun remove() { installed = false }
     }
@@ -49,11 +52,12 @@ class SessionTest {
 
     @Test fun replayStallReconnectAndStopRead() = replay { s, server ->
         server.accept().use { socket ->
-            socket.send(rmc().take(6))
-            socket.send(rmc().drop(6) + gga())
+            socket.send(streamRmc().take(6))
+            socket.send(streamRmc().drop(6) + gga())
             waitFor { s.status.publications == 1L }
             assertTrue(gps.installed)
-            assertEquals(250.5, s.status.publishedFix?.ellipsoid)
+            assertNull(s.status.publishedFix?.ellipsoid)
+            assertEquals(4.5, s.status.publishedFix?.accuracy)
             now.addAndGet(2000)
             waitFor { s.status.phase == Phase.STALE }
             assertNull(s.status.publishedFix)
@@ -64,7 +68,7 @@ class SessionTest {
             assertEquals(7000L, s.status.retryAt)
         }
         server.accept().use { socket ->
-            socket.send(rmc() + gga() + rmc("113001") + gga("113001"))
+            socket.send(streamRmc() + gga() + streamRmc("113001") + gga("113001"))
             waitFor { s.status.publications == 2L }
             assertEquals(5000L, s.status.maxGap)
             s.stop()
@@ -75,8 +79,38 @@ class SessionTest {
         }
     }
 
+    @Test fun missingSourceDataStopsMockUntilCompleteFix() = replay { s, server ->
+        server.accept().use { socket ->
+            socket.send(streamRmc() + gga())
+            waitFor { gps.installed }
+            socket.send(rmc("113001") + gga("113001"))
+            waitFor { s.status.mock == "Incomplete" }
+            assertFalse(gps.installed)
+            socket.send(rmc("113002", date = "") + sentence("PGRME,3.0,M,4.0,M,5.0,M") + gga("113002"))
+            waitFor { s.status.fixes == 3L }
+            assertEquals(1L, s.status.publications)
+            socket.send(streamRmc("113003") + gga("113003"))
+            waitFor { s.status.publications == 2L }
+            assertTrue(gps.installed)
+        }
+    }
+
+    @Test fun transmittedClimbWinsEvenWhenAltitudeIncreases() = replay { s, server ->
+        server.accept().use { socket ->
+            for (second in 0..2) {
+                now.addAndGet(500)
+                val utc = "11300$second"
+                socket.send(streamRmc(utc) + gga(utc, (100 + 5 * second).toString()))
+                waitFor { s.status.publications == second + 1L }
+            }
+            assertEquals(-3.25, s.status.climb)
+            assertEquals(500L, s.status.maxGap)
+            assertEquals(s.status.last?.utcMillis, s.status.publishedFix?.utcMillis)
+        }
+    }
+
     @Test fun stopInBackoffAndNoPartialCarryOver() = replay { s, server ->
-        server.accept().use { it.send(rmc()) }
+        server.accept().use { it.send(streamRmc()) }
         waitFor { s.status.phase == Phase.RETRY }
         server.accept().use { it.send(gga()) }
         waitFor { s.status.retryAt == 3000L }
@@ -95,7 +129,7 @@ class SessionTest {
             for (second in 1..3) {
                 now.addAndGet(600)
                 val utc = "11300$second"
-                socket.send(rmc(utc) + gga(utc))
+                socket.send(streamRmc(utc) + gga(utc))
                 waitFor { s.status.fixes == second.toLong() && s.status.mock == "Unauthorized" }
             }
             val log = s.diagnostics().events
@@ -113,20 +147,20 @@ class SessionTest {
 
     @Test fun lossRevocationAndFailedPublications() = replay { s, server ->
         server.accept().use { socket ->
-            socket.send(gga() + rmc())
+            socket.send(streamRmc() + gga())
             waitFor { s.status.publications == 1L }
             socket.send(sentence("GPRMC,113001,V"))
             waitFor { s.status.phase == Phase.LOST }
             assertFalse(gps.installed)
             gps.allowed = false
             now.addAndGet(500)
-            socket.send(gga("113002") + rmc("113002"))
+            socket.send(streamRmc("113002") + gga("113002"))
             waitFor { s.status.fixes == 2L }
             assertEquals("Unauthorized", s.status.mock)
             gps.allowed = true
             gps.broken = true
             now.addAndGet(500)
-            socket.send(gga("113003") + rmc("113003"))
+            socket.send(streamRmc("113003") + gga("113003"))
             waitFor { s.status.fixes == 3L }
             assertEquals(1, s.status.publications)
         }

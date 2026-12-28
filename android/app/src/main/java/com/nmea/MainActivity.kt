@@ -306,6 +306,7 @@ class MainActivity : Activity() {
             "Local network denied. Allow Nearby devices in Settings."
             else failure ?: state.problem ?: when {
                 state.active && state.mock == "Unauthorized" -> "Receive only. Select XP2NMEA in Developer Options."
+                state.active && state.mock == "Incomplete" -> "Receive only. Check RMC date and PGRME (plugin 2.1.0+)."
                 state.active && !granted(POST_NOTIFICATIONS) -> "Notification controls disabled. Use Disconnect to stop."
                 else -> null
             }

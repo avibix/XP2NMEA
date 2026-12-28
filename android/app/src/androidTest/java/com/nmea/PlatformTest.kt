@@ -1,7 +1,6 @@
 package com.nmea
 
 import android.location.LocationManager
-import android.location.altitude.AltitudeConverter
 import android.content.pm.PackageManager
 import android.os.SystemClock
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -10,6 +9,8 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.time.Instant
+import java.time.LocalDate
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -75,36 +76,9 @@ class PlatformTest {
         assertNull(beacon("::1", sample))
     }
 
-    @Test fun offlineGeoidRestoresEllipsoidAltitudeAndRoundTripsToOriginalMsl() {
-        val context = InstrumentationRegistry.getInstrumentation().targetContext
-        val altitude = GpsAltitude(context)
-        val converter = AltitudeConverter()
-        val fix = Fix("020304", 47.489177, 39.923030, 0.0, null, 8, 1524.0, null)
-        for (sample in listOf(fix, fix.copy(latitude = 40.7, longitude = -74.0, msl = -15.0),
-            fix.copy(latitude = 51.5, longitude = -0.1, msl = 0.0))) {
-            val location = altitude.resolve(sample).location()
-            assertTrue(location.hasAltitude())
-            assertTrue(location.hasMslAltitude())
-            assertEquals(sample.msl!!, location.mslAltitudeMeters, 0.0)
-            assertNotEquals(location.mslAltitudeMeters, location.altitude, 1.0)
-            location.removeMslAltitude()
-            converter.addMslAltitudeToLocation(context, location)
-            assertEquals(sample.msl!!, location.mslAltitudeMeters, 0.001)
-        }
-    }
-
-    @Test fun suppliedGeoidTakesPriorityAndAbsentMslStaysAbsent() {
-        val altitude = GpsAltitude(InstrumentationRegistry.getInstrumentation().targetContext)
-        val fix = Fix("020304", 47.5, 39.9, 0.0, null, 8, 100.0, -12.0)
-        assertEquals(88.0, altitude.resolve(fix).location().altitude, 0.0)
-        assertEquals(100.0, altitude.resolve(fix.copy(separation = 0.0)).location().altitude, 0.0)
-        val missing = altitude.resolve(fix.copy(msl = null, separation = null)).location()
-        assertFalse(missing.hasAltitude())
-        assertFalse(missing.hasMslAltitude())
-    }
-
     @Test fun gpsExtrasUseOnlyTheCurrentFixSatelliteCount() {
-        val fix = Fix("020304", 47.5, 39.9, 125.0, 87.0, 10, 100.0, -12.0)
+        val fix = Fix("020304", 47.5, 39.9, 125.0, 87.0, 10, 100.0, -12.0,
+            LocalDate.of(2026, 12, 26), accuracy = 4.5)
         val first = fix.location()
         val next = fix.copy(utc = "020305", satellites = 6).location()
         assertEquals(10, first.extras?.getInt("satellites", -1))
@@ -115,12 +89,17 @@ class PlatformTest {
 
     @Test fun androidLocationUsesSiAndOmitsUnknownAltitudeAndTrack() {
         val before = SystemClock.elapsedRealtimeNanos()
-        val f = Fix("020304", -30.0, -40.0, 0.0, null, 8, 25.0, null)
+        val f = Fix("020304.56", -30.0, -40.0, 0.0, null, 8, 25.0, null,
+            LocalDate.of(2026, 12, 26), accuracy = 2.7, verticalAccuracy = 3.6)
         val a = f.location()
         assertTrue(a.elapsedRealtimeNanos >= before)
-        assertTrue(a.time > 0)
+        assertEquals(Instant.parse("2026-12-26T02:03:04.560Z").toEpochMilli(), a.time)
+        val earlier = f.copy(utc = "010000").location()
+        assertTrue(earlier.time < a.time)
+        assertTrue(earlier.elapsedRealtimeNanos >= a.elapsedRealtimeNanos)
         assertEquals(LocationManager.GPS_PROVIDER, a.provider)
-        assertEquals(5f, a.accuracy, 0f)
+        assertEquals(2.7f, a.accuracy, 0f)
+        assertFalse(a.hasVerticalAccuracy())
         assertEquals(-30.0, a.latitude, 0.0)
         assertEquals(-40.0, a.longitude, 0.0)
         assertTrue(a.hasSpeed())
@@ -128,7 +107,8 @@ class PlatformTest {
         assertFalse(a.hasAltitude())
         assertTrue(a.hasMslAltitude())
         assertEquals(25.0, a.mslAltitudeMeters, 0.0)
-        val b = f.copy(knots = 100.0, track = 123.0, separation = -10.0).location()
+        val b = f.copy(knots = 100.0, track = 123.0, ellipsoid = 15.0).location()
+        assertEquals(3.6f, b.verticalAccuracyMeters, 0f)
         assertEquals(15.0, b.altitude, 0.0)
         assertEquals(123f, b.bearing, 0f)
         assertEquals(51.4444f, b.speed, 0.0001f)

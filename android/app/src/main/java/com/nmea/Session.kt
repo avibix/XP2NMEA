@@ -85,7 +85,6 @@ class Session(
     @Volatile private var socket: Socket? = null
     private val events = ArrayDeque<Event>()
     private val lines = ArrayDeque<String>()
-    private val climb = ClimbRate()
     private val parser = Nmea(this, clock)
     private val arrivals = ArrayDeque<Long>()
     private var lastPublication: Long? = null
@@ -212,7 +211,9 @@ class Session(
                 event("Receive only. Select XP2NMEA as the mock location app.")
                 status = status.copy(mock = "Unauthorized")
             }
-        } else if (status.mock != "Publishing") status = status.copy(mock = "Ready")
+        } else if (status.mock != "Publishing" && status.mock != "Incomplete") {
+            status = status.copy(mock = "Ready")
+        }
     }
 
     private fun removeProvider() {
@@ -227,7 +228,6 @@ class Session(
     private fun clearFix() {
         removeProvider()
         arrivals.clear()
-        climb.reset()
         status = status.copy(rate = null, climb = null, dimension = null, heading = null)
     }
 
@@ -287,9 +287,17 @@ class Session(
         while (now - arrivals.first() > 2000) arrivals.removeFirst()
         val span = now - arrivals.first()
         status = status.copy(phase = Phase.STREAMING, last = value, lastAt = now,
-            fixes = status.fixes + 1, climb = climb.sample(now, value.msl),
+            fixes = status.fixes + 1, climb = value.climb,
             rate = if (span > 0) (arrivals.size - 1) * 1000.0 / span else null)
         if (output == null || status.mock == "Unauthorized") return
+        if (value.utcMillis == null || value.accuracy == null) {
+            if (status.mock != "Incomplete") {
+                removeProvider()
+                event("Receive only. Missing RMC date or PGRME accuracy. Use XP2NMEA plugin 2.1.0 or later.")
+                status = status.copy(mock = "Incomplete", publishedFix = null)
+            }
+            return
+        }
         try {
             val published = output.publish(value)
             val sent = clock()

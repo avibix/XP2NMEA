@@ -4,20 +4,23 @@ import math
 import socket
 import time
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 
 from XPPython3 import xp
 
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 DISCOVERY_ADDRESS = ("255.255.255.255", 10111)
 DISCOVERY_INTERVAL = 3.0
 PORT = 10110
 INTERVAL = 0.1
-UTC_HUNDREDTHS = False  # Whole seconds for the ProNebo compatibility test.
 MAX_CLIENTS = 8
 WRITE_TIMEOUT = 5.0
 POSITION = "sim/flightmodel/position/"
 FIELDS = ("latitude", "longitude", "elevation", "groundspeed", "hpath", "true_psi",
-          "magpsi", "vh_ind_fpm")
+          "mag_psi", "vh_ind_fpm")
+HDOP, VDOP = 0.9, 1.2
+PDOP = math.hypot(HDOP, VDOP)
+RANGE_ERROR_M = 5.0  # Simulated receiver range error, not a measured uncertainty.
 
 
 def log(message):
@@ -34,7 +37,7 @@ def sentence(body):
 
 # Simulated GLONASS slots 1–10 use NMEA satellite IDs 65–74.
 SATELLITES = "".join(map(sentence, (
-    "GLGSA,A,3,65,66,67,68,69,70,71,72,73,74,,,1.5,0.9,1.2",
+    f"GLGSA,A,3,65,66,67,68,69,70,71,72,73,74,,,{PDOP:.1f},{HDOP:.1f},{VDOP:.1f}",
     "GLGSV,3,1,10,65,80,090,42,66,70,045,40,67,60,180,38,68,50,270,35",
     "GLGSV,3,2,10,69,40,315,30,70,30,000,25,71,20,135,20,72,10,225,15",
     "GLGSV,3,3,10,73,15,045,28,74,35,110,32",
@@ -54,18 +57,33 @@ def angle(degrees):
 def utc_stamp(seconds):
     if not 0 <= seconds < 86400:
         return None
-    if UTC_HUNDREDTHS:
-        # Round once, without advancing the date before midnight.
-        whole, hundredths = divmod(min(round(seconds * 100), 8639999), 100)
-        fraction = f".{hundredths:02d}"
-    else:
-        whole, fraction = int(seconds), ""
+    # Round the float DataRef once, without advancing the date before midnight.
+    whole, hundredths = divmod(min(round(seconds * 100), 8639999), 100)
     hours, remainder = divmod(whole, 3600)
     minutes, seconds = divmod(remainder, 60)
-    return f"{hours:02d}{minutes:02d}{seconds:02d}{fraction}"
+    return f"{hours:02d}{minutes:02d}{seconds:02d}.{hundredths:02d}"
 
 
-def nmea(stamp, lat, lon, altitude, speed, track, heading, magnetic_heading, vsi_fpm):
+def rmc_date(year, month, day, utc_seconds, local_seconds=None, longitude=0.0):
+    # Before X-Plane 12.4.1 only the local calendar was available.
+    try:
+        calendar = date(year, month, day)
+    except ValueError:
+        return None
+    if local_seconds is not None:
+        if not 0 <= local_seconds < 86400:
+            return None
+        # Choose the day whose UTC offset is closest to the aircraft's time zone.
+        delta = local_seconds - utc_seconds
+        if delta < -43200 or (delta == -43200 and longitude > 0):
+            calendar -= timedelta(days=1)
+        elif delta > 43200 or (delta == 43200 and longitude < 0):
+            calendar += timedelta(days=1)
+    return calendar.strftime("%d%m%y")
+
+
+def nmea(stamp, calendar_date, lat, lon, altitude, speed, track, heading, magnetic_heading, vsi_fpm,
+         *, ellipsoid=None):
     if not all(map(math.isfinite, (lat, lon, altitude, speed, track, heading,
                                    magnetic_heading, vsi_fpm))):
         return b""
@@ -82,17 +100,28 @@ def nmea(stamp, lat, lon, altitude, speed, track, heading, magnetic_heading, vsi
     radians = math.radians(track)
     east, north = speed * math.sin(radians), speed * math.cos(radians)
     up = vsi_fpm * 0.3048 / 60
+    # Keep the untimed Garmin sentences inside their RMC/GGA pair.
     lines = [
-        # RMC requires DDMMYY; X-Plane does not expose a simulation year.
-        f"GLRMC,{stamp},A,{pos},{knots:.1f},{course},,{abs(variation):.2f},{direction}",
-        f"GLGGA,{stamp},{pos},1,10,0.9,{altitude:.1f},M,,M,,",
+        f"GLRMC,{stamp},A,{pos},{knots:.1f},{course},{calendar_date},{abs(variation):.2f},{direction}",
+        f"PGRMV,{east:.2f},{north:.2f},{up:.2f}",
+        f"PGRME,{HDOP * RANGE_ERROR_M:.1f},M,{VDOP * RANGE_ERROR_M:.1f},M,{PDOP * RANGE_ERROR_M:.1f},M",
+    ]
+    geoid = ""
+    if ellipsoid is not None:
+        separation = ellipsoid - altitude
+        if math.isfinite(separation) and abs(separation) < 200:
+            geoid = f"{separation:.2f}"
+            # Trimble GGK uses MMDDYY, unlike RMC.
+            mdy = calendar_date[2:4] + calendar_date[:2] + calendar_date[4:]
+            lines.append(f"PTNL,GGK,{stamp},{mdy},{pos},1,10,{PDOP:.1f},EHT{ellipsoid:.2f},M")
+    lines.extend([
+        f"GLGGA,{stamp},{pos},1,10,{HDOP:.1f},{altitude:.2f},M,{geoid},M,,",
         f"GLGLL,{pos},{stamp},A",
         f"GLVTG,{course},T,{magnetic_course},M,{knots:.1f},N,{speed * 3.6:.1f},K",
         f"GPHDT,{angle(heading)},T",
         f"GPHDM,{angle(magnetic_heading)},M",
         f"PGRMZ,{altitude / 0.3048:.0f},f,3",
-        f"PGRMV,{east:.2f},{north:.2f},{up:.2f}",
-    ]
+    ])
     return "".join(map(sentence, lines)).encode("ascii") + SATELLITES
 
 
@@ -214,9 +243,19 @@ class PythonInterface:
         return "XP2NMEA", "avibix.xp2nmea", "Stream simulated GPS over TCP"
 
     def XPluginEnable(self):
+        self.ellipsoid_ref = xp.findDataRef("sim/flightmodel2/position/ellipsoid_height")
+        if self.ellipsoid_ref is None:
+            log("No ellipsoid_height DataRef; sending MSL only")
         self.refs = {key: xp.findDataRef(POSITION + key) for key in FIELDS}
         self.refs["paused"] = xp.findDataRef("sim/time/paused")
         self.refs["zulu_time_sec"] = xp.findDataRef("sim/time/zulu_time_sec")
+        clock = "sim/cockpit2/clock_timer/"
+        self.refs["day"] = xp.findDataRef(clock + "zulu_day")
+        self.refs["month"] = xp.findDataRef(clock + "zulu_month")
+        if self.refs["day"] is None or self.refs["month"] is None:
+            self.refs["day"] = xp.findDataRef(clock + "current_day")
+            self.refs["month"] = xp.findDataRef(clock + "current_month")
+            self.refs["local_time_sec"] = xp.findDataRef("sim/time/local_time_sec")
         for key, ref in self.refs.items():
             if ref is None:
                 log(f"Missing DataRef: {key}")
@@ -286,19 +325,29 @@ class PythonInterface:
 
     def read_nmea(self):
         ref = self.refs
-        stamp = utc_stamp(xp.getDataf(ref["zulu_time_sec"]))
+        seconds = xp.getDataf(ref["zulu_time_sec"])
+        stamp = utc_stamp(seconds)
         if stamp is None:
             return b"", " | Invalid simulator UTC"
         paused = xp.getDatai(ref["paused"])
         if not paused or self.fix is None:
+            # X-Plane reports WGS84 height in feet but MSL elevation in metres.
+            ellipsoid = (xp.getDatad(self.ellipsoid_ref) * 0.3048
+                         if self.ellipsoid_ref is not None else None)
             self.fix = (xp.getDatad(ref["latitude"]), xp.getDatad(ref["longitude"]),
                         xp.getDatad(ref["elevation"]), xp.getDataf(ref["true_psi"]),
-                        xp.getDataf(ref["magpsi"]))
-        lat, lon, alt, heading, magnetic_heading = self.fix
+                        xp.getDataf(ref["mag_psi"]), ellipsoid)
+        lat, lon, alt, heading, magnetic_heading, ellipsoid = self.fix
+        local = xp.getDataf(ref["local_time_sec"]) if "local_time_sec" in ref else None
+        calendar_date = rmc_date(datetime.now(timezone.utc).year, xp.getDatai(ref["month"]),
+                                 xp.getDatai(ref["day"]), seconds, local, lon)
+        if calendar_date is None:
+            return b"", " | Invalid simulator date"
         speed = 0.0 if paused else xp.getDataf(ref["groundspeed"])
         track = 0.0 if paused else xp.getDataf(ref["hpath"])
         vsi_fpm = 0.0 if paused else xp.getDataf(ref["vh_ind_fpm"])
-        data = nmea(stamp, lat, lon, alt, speed, track, heading, magnetic_heading, vsi_fpm)
+        data = nmea(stamp, calendar_date, lat, lon, alt, speed, track, heading, magnetic_heading,
+                    vsi_fpm, ellipsoid=ellipsoid)
         if not data:
             self.fix = None
             return b"", " | Invalid position"
