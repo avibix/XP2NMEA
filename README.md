@@ -67,9 +67,10 @@ The plugin logs connection events, not coordinates.
 ## Protocol
 
 - TCP 10110 · up to 8 clients · target 10 Hz (frame dependent) · ASCII · XOR checksum · CRLF
-- GPRMC, GPGGA, GPGLL, GPVTG, GPHDT, PGRMZ, GPGSA, GPGSV
-- System UTC, not simulator time. Satellite and DOP values are simulated.
-- Track: `hpath`; true heading: `true_psi`; MSL altitude: GGA (m), PGRMZ (ft).
+- 12 sentences per fix: GLRMC, GLGGA, GLGLL, GLVTG, GPHDT, GPHDM, PGRMZ, PGRMV, GLGSA, GLGSV × 3.
+- System UTC, not simulator time. Simulated GLONASS: 10 satellites (IDs 65–74), 3D fix, PDOP/HDOP/VDOP 1.5/0.9/1.2.
+- HDT/HDM: true and magnetic headings (`true_psi` and `magpsi`). RMC includes magnetic variation. VTG reports true track (`hpath`) and magnetic track.
+- MSL altitude: GGA (m), PGRMZ (ft). PGRMV: east, north and up velocities in m/s (vertical speed converted from `vh_ind_fpm`).
 
 ## Development
 

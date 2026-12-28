@@ -11,7 +11,7 @@ with patch.dict(sys.modules, {"XPPython3": Mock()}):
     import PI_XP2NMEA as plugin
 
 NOW = datetime(2026, 12, 26, 13, 30, 45, 120000, timezone.utc)
-VALUES = (-55.5, -37.25, 1000, 51.44444, 80, 90)
+VALUES = (-55.5, -37.25, 1000, 51.44444, 80, 90, 83, 1000)
 
 
 class NmeaTests(unittest.TestCase):
@@ -19,8 +19,12 @@ class NmeaTests(unittest.TestCase):
         self.assertEqual(plugin.sentence("GPGLL,4916.45,N,12311.12,W,225444,A"),
                          "$GPGLL,4916.45,N,12311.12,W,225444,A*31\r\n")
         data = plugin.nmea(NOW, *VALUES)
-        self.assertIn(b"GPRMC,133045.12,A,5530.0000,S,03715.0000,W,100.0,080.0,261226", data)
+        self.assertIn(b"GLRMC,133045.12,A,5530.0000,S,03715.0000,W,100.0,080.0,261226,7.00,E*", data)
+        self.assertIn(b"GLGLL,5530.0000,S,03715.0000,W,133045.12,A*", data)
+        self.assertIn(b"GLVTG,080.0,T,073.0,M,100.0,N", data)
         self.assertIn(b"GPHDT,090.0,T*", data)
+        self.assertIn(b"GPHDM,083.0,M*", data)
+        self.assertIn(b"PGRMV,50.66,8.93,5.08*", data)
         self.assertIn(b"1000.0,M,", data)
         self.assertIn(b"PGRMZ,3281,f,3*", data)
         for line in data.splitlines(keepends=True):
@@ -31,18 +35,40 @@ class NmeaTests(unittest.TestCase):
         self.assertEqual(plugin.coordinate(89.99999999, 2, "NS"), "9000.0000,N")
         for lat in (91, float("nan"), float("inf")):
             self.assertEqual(plugin.nmea(NOW, lat, *VALUES[1:]), b"")
-        self.assertIn(b"GPVTG,,T,", plugin.nmea(NOW, 0, 0, 0, 0, 10, 0))
+        self.assertIn(b"GLVTG,,T,,M,", plugin.nmea(NOW, 0, 0, 0, 0, 10, 0, 0, 0))
+
+    def test_north_crossing_and_descent(self):
+        data = plugin.nmea(NOW, 0, 0, 0, 10, 358, 357, 2, -500)
+        self.assertIn(b",261226,5.00,W*", data)
+        self.assertIn(b"GLVTG,358.0,T,003.0,M,", data)
+        self.assertIn(b"PGRMV,-0.35,9.99,-2.54*", data)
 
     def test_satellites_and_checksum(self):
         lines = plugin.nmea(NOW, *VALUES).splitlines()
-        self.assertEqual(len(lines), 10)
+        self.assertEqual(len(lines), 12)
         for line in lines:
             body, checksum = line[1:].split(b"*")
             value = int(checksum, 16)
             for byte in body:
                 value ^= byte
             self.assertEqual(value, 0)
-        self.assertEqual([len(line.split(b",")) for line in lines[-3:]], [20, 20, 12])
+        check_satellites(self, lines)
+
+
+def check_satellites(test, lines):
+    fields = [line.split(b"*")[0].split(b",") for line in lines]
+    gga, = [f for f in fields if f[0] == b"$GLGGA"]
+    gsa, = [f for f in fields if f[0] == b"$GLGSA"]
+    gsv = [f for f in fields if f[0] == b"$GLGSV"]
+    test.assertEqual(gga[6:9], [b"1", b"10", b"0.9"])
+    test.assertEqual(gsa[1:3], [b"A", b"3"])
+    test.assertEqual(gsa[13:], [b"", b"", b"1.5", gga[8], b"1.2"])
+    test.assertEqual([len(f) for f in gsv], [20, 20, 12])
+    for i, f in enumerate(gsv, 1):
+        test.assertEqual(f[1:4], [b"3", str(i).encode(), gga[7]])
+    ids = [sat for f in gsv for sat in f[4::4]]
+    test.assertEqual(ids, gsa[3:13])
+    test.assertEqual(list(map(int, ids)), list(range(65, 75)))
 
 
 class ServerTests(unittest.TestCase):
@@ -111,7 +137,7 @@ class LifecycleTests(unittest.TestCase):
         self.xp.appendMenuItem.side_effect = [4, 0, 1] * 2
         self.xp.getDatai.return_value = 0
         self.values = dict(zip(("latitude", "longitude", "elevation", "groundspeed",
-                                "hpath", "true_psi"), VALUES))
+                                "hpath", "true_psi", "magpsi", "vh_ind_fpm"), VALUES))
         self.xp.getDatad.side_effect = self.xp.getDataf.side_effect = (
             lambda path: self.values[path.split("/")[-1]])
         overrides = patch.multiple(plugin, xp=self.xp, PORT=0, DISCOVERY_ADDRESS=("127.0.0.1", 10111),
@@ -148,7 +174,7 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(self.tick(), plugin.INTERVAL)
         with socket.create_connection(self.p.server.listener.getsockname(), 1) as client:
             self.tick()
-            self.assertTrue(client.recv(1024).startswith(b"$GPRMC"))
+            self.assertTrue(client.recv(1024).startswith(b"$GLRMC"))
 
     def test_idle_stop_restart_and_reenable(self):
         for _ in range(2):
@@ -233,16 +259,21 @@ class LifecycleTests(unittest.TestCase):
             with client.makefile("rb") as stream:
                 def read_fix():
                     self.assertEqual(self.tick(), plugin.INTERVAL)
-                    return b"".join(stream.readline() for _ in range(10))
+                    return b"".join(stream.readline() for _ in range(12))
 
                 live = read_fix()
                 self.assertIn(b"GPHDT,090.0,T*", live)
-                self.assertIn(b"GPVTG,080.0,T,,M,100.0,N", live)
+                self.assertIn(b"GLVTG,080.0,T,073.0,M,100.0,N", live)
+                self.assertIn(b"PGRMV,50.66,8.93,5.08*", live)
+                check_satellites(self, live.splitlines())
                 self.values["latitude"] = 10
+                self.values["magpsi"] = 99
                 self.xp.getDatai.return_value = 1
                 paused = read_fix()
                 self.assertIn(b"5530.0000,S", paused)
-                self.assertIn(b"GPVTG,,T,,M,0.0,N,0.0,K", paused)
+                self.assertIn(b"GLVTG,,T,,M,0.0,N,0.0,K", paused)
+                self.assertIn(b"GPHDM,083.0,M*", paused)
+                self.assertIn(b"PGRMV,0.00,0.00,0.00*", paused)
                 self.xp.getDatai.return_value = 0
                 self.assertIn(b"1000.0000,N", read_fix())
         self.xp.getDatai.assert_called_with("sim/time/paused")
@@ -266,4 +297,4 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(any("Connected 127.0.0.1:" in e for e in events))
         self.assertEqual(sum("First TX" in e for e in events), 1)
         self.assertTrue(any("Disconnected 127.0.0.1:" in e and "bytes" in e for e in events))
-        self.assertFalse(any("$GPRMC" in e for e in events))
+        self.assertFalse(any("$GLRMC" in e for e in events))

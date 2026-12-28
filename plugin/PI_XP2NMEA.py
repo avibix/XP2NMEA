@@ -16,7 +16,8 @@ INTERVAL = 0.1
 MAX_CLIENTS = 8
 WRITE_TIMEOUT = 5.0
 POSITION = "sim/flightmodel/position/"
-FIELDS = ("latitude", "longitude", "elevation", "groundspeed", "hpath", "true_psi")
+FIELDS = ("latitude", "longitude", "elevation", "groundspeed", "hpath", "true_psi",
+          "magpsi", "vh_ind_fpm")
 
 
 def log(message):
@@ -31,12 +32,12 @@ def sentence(body):
     return f"${body}*{checksum:02X}\r\n"
 
 
-# Simulated GPS fix: ten satellites, not real satellite observations.
+# Simulated GLONASS slots 1–10 use NMEA satellite IDs 65–74.
 SATELLITES = "".join(map(sentence, (
-    "GPGSA,A,3,01,02,03,04,05,06,07,08,09,10,,,1.5,0.9,1.2",
-    "GPGSV,3,1,10,01,80,090,42,02,70,045,40,03,60,180,38,04,50,270,35",
-    "GPGSV,3,2,10,05,40,315,30,06,30,000,25,07,20,135,20,08,10,225,15",
-    "GPGSV,3,3,10,09,15,045,28,10,35,110,32",
+    "GLGSA,A,3,65,66,67,68,69,70,71,72,73,74,,,1.5,0.9,1.2",
+    "GLGSV,3,1,10,65,80,090,42,66,70,045,40,67,60,180,38,68,50,270,35",
+    "GLGSV,3,2,10,69,40,315,30,70,30,000,25,71,20,135,20,72,10,225,15",
+    "GLGSV,3,3,10,73,15,045,28,74,35,110,32",
 ))).encode("ascii")
 
 
@@ -46,8 +47,13 @@ def coordinate(value, width, hemispheres):
     return f"{degrees:0{width}d}{minutes / 10000:07.4f},{hemispheres[value < 0]}"
 
 
-def nmea(now, lat, lon, altitude, speed, track, heading):
-    if not all(map(math.isfinite, (lat, lon, altitude, speed, track, heading))):
+def angle(degrees):
+    return f"{round(degrees, 1) % 360:05.1f}"
+
+
+def nmea(now, lat, lon, altitude, speed, track, heading, magnetic_heading, vsi_fpm):
+    if not all(map(math.isfinite, (lat, lon, altitude, speed, track, heading,
+                                   magnetic_heading, vsi_fpm))):
         return b""
     if abs(lat) > 90 or abs(lon) > 180 or speed < 0:
         return b""
@@ -55,14 +61,23 @@ def nmea(now, lat, lon, altitude, speed, track, heading):
     stamp = now.strftime("%H%M%S.%f")[:9]
     pos = coordinate(lat, 2, "NS") + "," + coordinate(lon, 3, "EW")
     knots = speed * 3600 / 1852
-    course = f"{round(track, 1) % 360:05.1f}" if speed > 0.1 else ""
+    # East-positive declination, including when headings straddle north.
+    variation = (heading - magnetic_heading + 180) % 360 - 180
+    direction = "E" if variation >= 0 else "W"
+    course = angle(track) if speed > 0.1 else ""
+    magnetic_course = angle(track - variation) if speed > 0.1 else ""
+    radians = math.radians(track)
+    east, north = speed * math.sin(radians), speed * math.cos(radians)
+    up = vsi_fpm * 0.3048 / 60
     lines = [
-        f"GPRMC,{stamp},A,{pos},{knots:.1f},{course},{now:%d%m%y},,",
-        f"GPGGA,{stamp},{pos},1,10,0.9,{altitude:.1f},M,,M,,",
-        f"GPGLL,{pos},{stamp},A",
-        f"GPVTG,{course},T,,M,{knots:.1f},N,{speed * 3.6:.1f},K",
-        f"GPHDT,{round(heading, 1) % 360:05.1f},T",
+        f"GLRMC,{stamp},A,{pos},{knots:.1f},{course},{now:%d%m%y},{abs(variation):.2f},{direction}",
+        f"GLGGA,{stamp},{pos},1,10,0.9,{altitude:.1f},M,,M,,",
+        f"GLGLL,{pos},{stamp},A",
+        f"GLVTG,{course},T,{magnetic_course},M,{knots:.1f},N,{speed * 3.6:.1f},K",
+        f"GPHDT,{angle(heading)},T",
+        f"GPHDM,{angle(magnetic_heading)},M",
         f"PGRMZ,{altitude / 0.3048:.0f},f,3",
+        f"PGRMV,{east:.2f},{north:.2f},{up:.2f}",
     ]
     return "".join(map(sentence, lines)).encode("ascii") + SATELLITES
 
@@ -259,11 +274,14 @@ class PythonInterface:
         paused = xp.getDatai(ref["paused"])
         if not paused or self.fix is None:
             self.fix = (xp.getDatad(ref["latitude"]), xp.getDatad(ref["longitude"]),
-                        xp.getDatad(ref["elevation"]), xp.getDataf(ref["true_psi"]))
-        lat, lon, alt, heading = self.fix
+                        xp.getDatad(ref["elevation"]), xp.getDataf(ref["true_psi"]),
+                        xp.getDataf(ref["magpsi"]))
+        lat, lon, alt, heading, magnetic_heading = self.fix
         speed = 0.0 if paused else xp.getDataf(ref["groundspeed"])
         track = 0.0 if paused else xp.getDataf(ref["hpath"])
-        data = nmea(datetime.now(timezone.utc), lat, lon, alt, speed, track, heading)
+        vsi_fpm = 0.0 if paused else xp.getDataf(ref["vh_ind_fpm"])
+        data = nmea(datetime.now(timezone.utc), lat, lon, alt, speed, track, heading,
+                    magnetic_heading, vsi_fpm)
         if not data:
             self.fix = None
             return b"", " | Invalid position"
