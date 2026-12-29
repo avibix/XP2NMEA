@@ -35,6 +35,14 @@ XP2NMEA streams aircraft position, speed, heading and altitude from X-Plane 12 o
 
 **Missing** means no checksum-valid sentence or page arrived for that update. `---` means a blank or absent field, **Invalid** means a field could not be decoded, and zero remains zero. PTNL,GGK is optional when WGS84 height is unavailable. The **NMEA** tab shows raw lines and checksum errors. Decoding does not change mock GPS output.
 
+### Test the Lua format inside X-Plane
+
+With X-Plane closed, temporarily replace the production plugin in `Resources/plugins/PythonPlugins/` with [PI_LegacyNMEA.py](tools/PI_LegacyNMEA.py). Load a flight and use **Manual connection** with the PC's IPv4 address and TCP **10110**. This one-client XPPython3 plugin needs no Lua or relay. Every sentence ends in an XOR checksum and CRLF.
+
+The default `MODE = "android"` sends PGRMV and simulated PGRME accuracy between RMC and GGA for **Mock location**, and puts GSV last for the dashboard. With Mock location enabled, check that **NMEA → Valid fixes** and **Published** increase.
+
+For comparison, change `MODE` in the test file and restart X-Plane. `"original"` keeps Lua's sentence type order with corrected fields and three GSV pages for ten satellites. `"lua"` reproduces the ten historical lines with only checksums added. Neither comparison mode sends PGRME, so neither publishes mock locations. In `"lua"` mode, space-padded speeds below 10 knots can also prevent Android from decoding a fix. Restore the production plugin after testing.
+
 ## Alternative TCP clients
 
 **Pronebo:** Settings → GLONASS / GPS Settings → External GPS and baro sensor →
