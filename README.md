@@ -6,7 +6,7 @@ XP2NMEA streams aircraft position, speed, heading and altitude from X-Plane 12 o
 
 **Simulation only.** Other apps on the phone may also receive the simulated position.
 
-## Install the X-Plane plugin (2.2.0)
+## Install the X-Plane plugin (2.2.1)
 
 1. Install [XPPython3 4.8.0](https://xppython3.readthedocs.io/en/latest/usage/installation_plugin.html).
    Python 3.12 is bundled. No FlyWithLua or separate executable is required. When upgrading,
@@ -89,12 +89,11 @@ The plugin logs connection events, not coordinates.
 ## Protocol
 
 - TCP 10110 · up to 8 clients · target 10 Hz (frame dependent) · ASCII · XOR checksum · CRLF
-- Up to 16 sentences per fix: GLRMC, PGRMV, PGRME, PTNL,GGK, PXPNV, PXPND, GLGGA, GLGLL, GLVTG, GPHDT, GPHDM, PGRMZ, GLGSA, GLGSV × 1–3.
+- Up to 14 sentences per fix: GLRMC, PGRMV, PGRME, PTNL,GGK, GLGGA, GLGLL, GLVTG, GPHDT, GPHDM, PGRMZ, GLGSA, GLGSV × 1–3.
 - RMC, GGA and GLL share one X-Plane UTC timestamp (`sim/time/zulu_time_sec`) in hundredths of a second, e.g. `133045.12`. Invalid simulator time skips the update; the plugin never substitutes the computer clock.
 - RMC date (DDMMYY): X-Plane UTC day and month, computer UTC year. Before X-Plane 12.4.1, the plugin converts the simulator's local date to UTC. Invalid dates skip the update.
 - **ProNebo time:** starting with XP2NMEA 1.0.4, **Mock location** uses the RMC date and UTC. Compare **NMEA → Last fix UTC** with X-Plane and enable **Use GPS time** in ProNebo. Apps using the system clock still show phone time.
-- Simulated GLONASS: 24 nominal slots in three orbital planes (IDs 65–88). UTC and aircraft position determine up to 12 satellites above the horizon, simulated signals and geometry-based DOP. No live ephemerides or added position noise.
-- Plugin 2.2.0 extensions: PXPNV carries UTC, signed decimal latitude/longitude, speed in m/s, simulated speed error (0.10 m/s) and track error in degrees (blank at rest). PXPND carries UTC, km/h, MSL feet and vertical speed in ft/min. Android 1.0.7 uses these fields directly; absent extensions retain legacy unit conversions.
+- The plugin models 24 GLONASS satellites (65–88) in three orbital planes. Simulator time and aircraft position determine up to 12 visible satellites, azimuth, elevation, simulated signal and DOP. No live ephemerides or added coordinate noise.
 - HDT/HDM: true and magnetic headings (`true_psi` and `mag_psi`). RMC includes magnetic variation. VTG reports true track (`hpath`) and magnetic track.
 - MSL altitude: GGA (m), PGRMZ (ft). The plugin reads `sim/flightmodel2/position/ellipsoid_height` in feet and sends WGS84 height in metres in `PTNL,GGK`. GGA carries WGS84 − MSL. Without valid WGS84 height, only MSL is sent. No external geoid model is needed.
 - PGRMV: east, north and up velocities in m/s (vertical speed from `vh_ind_fpm`). PGRME: simulated horizontal, vertical and total errors are HDOP, VDOP and PDOP × 5 m, not actual measurements.

@@ -9,7 +9,7 @@ from functools import lru_cache
 
 from XPPython3 import xp
 
-VERSION = "2.2.0"
+VERSION = "2.2.1"
 DISCOVERY_ADDRESS = ("255.255.255.255", 10111)
 DISCOVERY_INTERVAL = 3.0
 PORT = 10110
@@ -20,7 +20,6 @@ POSITION = "sim/flightmodel/position/"
 FIELDS = ("latitude", "longitude", "elevation", "groundspeed", "hpath", "true_psi",
           "mag_psi", "vh_ind_fpm")
 RANGE_ERROR_M = 5.0  # Simulated receiver range error, not a measured uncertainty.
-SPEED_ERROR_MPS = 0.1  # Simulated 1-sigma horizontal velocity component error.
 
 
 def log(message):
@@ -178,13 +177,7 @@ def nmea(stamp, calendar_date, lat, lon, altitude, speed, track, heading, magnet
             # Trimble GGK uses MMDDYY, unlike RMC.
             mdy = calendar_date[2:4] + calendar_date[:2] + calendar_date[4:]
             lines.append(f"PTNL,GGK,{stamp},{mdy},{pos},1,{count:02d},{pdop:.1f},EHT{ellipsoid:.2f},M")
-    # Native simulator values and display units. Keep these after the Garmin
-    # and Trimble fields so older clients have already captured those fields.
-    # A fixed transverse velocity error subtends a wider angle at low speed.
-    track_error = f"{math.degrees(math.atan2(SPEED_ERROR_MPS, speed)):.3f}" if course else ""
     lines.extend([
-        f"PXPNV,{stamp},{lat:.8f},{lon:.8f},{speed:.4f},{SPEED_ERROR_MPS:.2f},{track_error}",
-        f"PXPND,{stamp},{speed * 3.6:.3f},{altitude / 0.3048:.2f},{vsi_fpm:.2f}",
         f"GLGGA,{stamp},{pos},1,{count:02d},{hdop:.1f},{altitude:.2f},M,{geoid},M,,",
         f"GLGLL,{pos},{stamp},A",
         f"GLVTG,{course},T,{magnetic_course},M,{knots:.1f},N,{speed * 3.6:.1f},K",

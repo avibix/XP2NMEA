@@ -62,14 +62,12 @@ class NmeaTests(unittest.TestCase):
 
     def test_satellites_and_checksum(self):
         lines = plugin.nmea(NOW, "261226", *VALUES, ellipsoid=987.75).splitlines()
-        self.assertEqual(len(lines), 13 + sum(line.startswith(b"$GLGSV") for line in lines))
-        self.assertEqual([line.split(b",")[0] for line in lines[:7]],
-                         [b"$GLRMC", b"$PGRMV", b"$PGRME", b"$PTNL", b"$PXPNV", b"$PXPND", b"$GLGGA"])
+        self.assertEqual(len(lines), 11 + sum(line.startswith(b"$GLGSV") for line in lines))
+        self.assertEqual([line.split(b",")[0] for line in lines[:5]],
+                         [b"$GLRMC", b"$PGRMV", b"$PGRME", b"$PTNL", b"$GLGGA"])
         self.assertIn(b"PTNL,GGK,133045.12,122626,5530.0000,S,03715.0000,W,1,", lines[3])
         self.assertIn(b",EHT987.75,M*", lines[3])
-        self.assertIn(b"PXPNV,133045.12,-55.50000000,-37.25000000,51.4444,0.10,0.111*", lines[4])
-        self.assertIn(b"PXPND,133045.12,185.200,3280.84,1000.00*", lines[5])
-        self.assertIn(b"1000.00,M,-12.25,M,,*", lines[6])
+        self.assertIn(b"1000.00,M,-12.25,M,,*", lines[4])
         for line in lines:
             self.assertLessEqual(len(line) + 2, 82)
             body, checksum = line[1:].split(b"*")
@@ -208,7 +206,7 @@ class LifecycleTests(unittest.TestCase):
                     patch.object(plugin.time, "monotonic", side_effect=[10, 12.9, 13]):
                 self.tick()
                 self.assertEqual(json.loads(receiver.recv(1024)), {
-                    "service": "XP2NMEA", "version": "2.2.0", "simulator": "X-Plane 12",
+                    "service": "XP2NMEA", "version": "2.2.1", "simulator": "X-Plane 12",
                     "port": self.p.server.listener.getsockname()[1],
                 })
                 self.tick()
@@ -316,8 +314,7 @@ class LifecycleTests(unittest.TestCase):
                 self.values["zulu_time_sec"] = seconds
                 data, status = self.p.read_nmea()
                 self.assertEqual(status, "")
-                rmc, _, _, ggk, native, display, gga, gll = [line.split(b",") for line in data.splitlines()[:8]]
-                self.assertEqual([native[1], display[1]], [expected, expected])
+                rmc, _, _, ggk, gga, gll = [line.split(b",") for line in data.splitlines()[:6]]
                 self.assertEqual(ggk[2], expected)
                 self.assertEqual([rmc[1], gga[1], gll[5]], [expected] * 3)
         self.xp.getDataf.assert_any_call("sim/time/zulu_time_sec")
@@ -328,7 +325,7 @@ class LifecycleTests(unittest.TestCase):
             self.values["zulu_time_sec"] = 48645 + tick / 10
             data, _ = self.p.read_nmea()
             expected = f"133045.{tick}0".encode()
-            rmc, _, _, _, _, _, gga = data.splitlines()[:7]
+            rmc, _, _, _, gga = data.splitlines()[:5]
             self.assertEqual(rmc.split(b",")[1], expected)
             self.assertEqual(gga.split(b",")[1], expected)
 
@@ -368,7 +365,7 @@ class LifecycleTests(unittest.TestCase):
                 def read_fix():
                     self.assertEqual(self.tick(), plugin.INTERVAL)
                     lines = []
-                    for _ in range(16):
+                    for _ in range(14):
                         line = stream.readline()
                         lines.append(line)
                         if line.startswith(b"$GLGSV,"):
@@ -396,7 +393,6 @@ class LifecycleTests(unittest.TestCase):
                 self.assertIn(b"$GLRMC,020000.50,", read_fix())
                 self.assertIn(b"5530.0000,S", paused)
                 self.assertIn(b"GLVTG,,T,,M,0.0,N,0.0,K", paused)
-                self.assertIn(b",0.0000,0.10,*", paused)
                 self.assertIn(b"GPHDM,083.0,M*", paused)
                 self.assertIn(b"EHT1036.32,M*", paused)
                 self.assertIn(b"PGRMV,0.00,0.00,0.00*", paused)
