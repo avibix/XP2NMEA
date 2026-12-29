@@ -18,7 +18,7 @@ MAX_CLIENTS = 8
 WRITE_TIMEOUT = 5.0
 POSITION = "sim/flightmodel/position/"
 FIELDS = ("latitude", "longitude", "elevation", "groundspeed", "hpath", "true_psi",
-          "mag_psi", "vh_ind_fpm")
+          "mag_psi", "local_vx", "local_vy", "local_vz")
 RANGE_ERROR_M = 5.0  # Simulated receiver range error, not a measured uncertainty.
 
 
@@ -84,7 +84,9 @@ def simulated_sky(calendar, hms, lat, lon, altitude):
             signal = round(24 + 24 * direction[2])
             visible.append((elevation, 65 + plane * 8 + slot, azimuth, signal, direction))
     # GSA carries up to 12 IDs. Prefer high elevations; keep page order stable.
-    selected = sorted(sorted(visible, reverse=True)[:12], key=lambda sat: sat[1])
+    usable = [sat for sat in visible if sat[0] >= 5.0]
+    candidates = usable if len(usable) >= 4 else visible
+    selected = sorted(sorted(candidates, reverse=True)[:12], key=lambda sat: sat[1])
     if len(selected) < 4:
         return None
     dop = dilution([sat[4] for sat in selected])
@@ -95,11 +97,11 @@ def simulated_sky(calendar, hms, lat, lon, altitude):
     count = len(selected)
     ids = ",".join([str(s[1]) for s in selected] + [""] * (12 - count))
     lines = [f"GLGSA,A,3,{ids},{pdop:.1f},{hdop:.1f},{vdop:.1f}"]
-    pages = (count + 3) // 4
-    for i in range(0, count, 4):
+    pages = (len(visible) + 3) // 4
+    for i in range(0, len(visible), 4):
         entries = ",".join(f"{prn},{round(el):02d},{az:03d},{snr}"
-                           for el, prn, az, snr, _ in selected[i:i+4])
-        lines.append(f"GLGSV,{pages},{i//4 + 1},{count:02d},{entries}")
+                           for el, prn, az, snr, _ in visible[i:i+4])
+        lines.append(f"GLGSV,{pages},{i//4 + 1},{len(visible):02d},{entries}")
     return count, hdop, vdop, pdop, "".join(map(sentence, lines)).encode("ascii")
 
 
@@ -141,10 +143,10 @@ def rmc_date(year, month, day, utc_seconds, local_seconds=None, longitude=0.0):
     return calendar.strftime("%d%m%y")
 
 
-def nmea(stamp, calendar_date, lat, lon, altitude, speed, track, heading, magnetic_heading, vsi_fpm,
+def nmea(stamp, calendar_date, lat, lon, altitude, speed, track, heading, magnetic_heading, up,
          *, ellipsoid=None):
     if not all(map(math.isfinite, (lat, lon, altitude, speed, track, heading,
-                                   magnetic_heading, vsi_fpm))):
+                                   magnetic_heading, up))):
         return b""
     if abs(lat) > 90 or abs(lon) > 180 or speed < 0:
         return b""
@@ -162,7 +164,6 @@ def nmea(stamp, calendar_date, lat, lon, altitude, speed, track, heading, magnet
     magnetic_course = angle(track - variation) if speed > 0.1 else ""
     radians = math.radians(track)
     east, north = speed * math.sin(radians), speed * math.cos(radians)
-    up = vsi_fpm * 0.3048 / 60
     # Keep the untimed Garmin sentences inside their RMC/GGA pair.
     lines = [
         f"GLRMC,{stamp},A,{pos},{knots:.1f},{course},{calendar_date},{abs(variation):.2f},{direction}",
@@ -408,9 +409,16 @@ class PythonInterface:
             return b"", " | Invalid simulator date"
         speed = 0.0 if paused else xp.getDataf(ref["groundspeed"])
         track = 0.0 if paused else xp.getDataf(ref["hpath"])
-        vsi_fpm = 0.0 if paused else xp.getDataf(ref["vh_ind_fpm"])
+        up = 0.0
+        if not paused:
+            # Local Y is vertical only at the scenery origin.
+            base = xp.worldToLocal(lat, lon, alt)
+            above = xp.worldToLocal(lat, lon, alt + 100.0)
+            axis = [a - b for a, b in zip(above, base)]
+            velocity = [xp.getDataf(ref[key]) for key in ("local_vx", "local_vy", "local_vz")]
+            up = sum(v * d for v, d in zip(velocity, axis)) / math.hypot(*axis)
         data = nmea(stamp, calendar_date, lat, lon, alt, speed, track, heading, magnetic_heading,
-                    vsi_fpm, ellipsoid=ellipsoid)
+                    up, ellipsoid=ellipsoid)
         if not data:
             self.fix = None
             return b"", " | Invalid position"

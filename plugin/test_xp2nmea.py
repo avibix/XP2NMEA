@@ -11,7 +11,7 @@ with patch.dict(sys.modules, {"XPPython3": Mock()}):
     import PI_XP2NMEA as plugin
 
 NOW = "133045.12"
-VALUES = (-55.5, -37.25, 1000, 51.44444, 80, 90, 83, 1000)
+VALUES = (-55.5, -37.25, 1000, 51.44444, 80, 90, 83, 5.08)
 
 
 class NmeaTests(unittest.TestCase):
@@ -55,7 +55,7 @@ class NmeaTests(unittest.TestCase):
         self.assertIn(b"EHT1000.00,M*", data)
 
     def test_north_crossing_and_descent(self):
-        data = plugin.nmea(NOW, "261226", 0, 0, 0, 10, 358, 357, 2, -500)
+        data = plugin.nmea(NOW, "261226", 0, 0, 0, 10, 358, 357, 2, -2.54)
         self.assertIn(b",261226,5.00,W*", data)
         self.assertIn(b"GLVTG,358.0,T,003.0,M,", data)
         self.assertIn(b"PGRMV,-0.35,9.99,-2.54*", data)
@@ -76,6 +76,12 @@ class NmeaTests(unittest.TestCase):
                 value ^= byte
             self.assertEqual(value, 0)
         check_satellites(self, lines)
+
+    def test_low_satellite_visible_but_not_used(self):
+        lines = plugin.nmea(NOW, "261226", *VALUES).splitlines()
+        check_satellites(self, lines)
+        self.assertIn(b",73,02,", b"".join(lines))
+        self.assertNotIn(b",73,", next(line for line in lines if line.startswith(b"$GLGSA")))
 
     def test_sky_tracks_simulator_time_and_position(self):
         baseline = plugin.simulated_sky("261226", "133045", 55, 37, 1000)
@@ -103,16 +109,19 @@ def check_satellites(test, lines):
     for dop, error in zip((gsa[16], gsa[17], gsa[15]), errors[1::2]):
         test.assertAlmostEqual(float(dop) * plugin.RANGE_ERROR_M, float(error), delta=0.31)
     test.assertAlmostEqual(math.hypot(float(gsa[16]), float(gsa[17])), float(gsa[15]), delta=0.13)
-    test.assertEqual(len(gsv), (count + 3) // 4)
+    test.assertEqual(len(gsv), (int(gsv[0][3]) + 3) // 4)
     for i, f in enumerate(gsv, 1):
-        test.assertEqual(f[1:4], [str(len(gsv)).encode(), str(i).encode(), gga[7]])
+        test.assertEqual(f[1:4], [str(len(gsv)).encode(), str(i).encode(), gsv[0][3]])
         test.assertIn(len(f), (8, 12, 16, 20))
         for j in range(4, len(f), 4):
             test.assertTrue(0 <= int(f[j+1]) <= 90 and 0 <= int(f[j+2]) < 360)
             test.assertTrue(0 < int(f[j+3]) <= 99)
     ids = [sat for f in gsv for sat in f[4::4]]
-    test.assertEqual(len(set(ids)), count)
-    test.assertEqual(gsa[3:15], ids + [b""] * (12 - count))
+    test.assertEqual(len(set(ids)), int(gsv[0][3]))
+    used = gsa[3:3+count]
+    test.assertEqual(len(set(used)), count)
+    test.assertTrue(set(used) <= set(ids))
+    test.assertEqual(gsa[3:15], used + [b""] * (12 - count))
     test.assertTrue(all(65 <= int(prn) <= 88 for prn in ids))
 
 
@@ -174,15 +183,16 @@ class ServerTests(unittest.TestCase):
 class LifecycleTests(unittest.TestCase):
     def setUp(self):
         self.xp = Mock(spec_set=[
-            "log", "findDataRef", "getDatad", "getDataf", "getDatai", "findPluginsMenu",
+            "worldToLocal", "log", "findDataRef", "getDatad", "getDataf", "getDatai", "findPluginsMenu",
             "appendMenuItem", "createMenu", "setMenuItemName", "destroyMenu", "removeMenuItem",
             "createFlightLoop", "scheduleFlightLoop", "destroyFlightLoop",
         ])
         self.xp.findDataRef.side_effect = lambda name: name
         self.xp.appendMenuItem.side_effect = [4, 0, 1] * 2
         self.values = dict(zip(("latitude", "longitude", "elevation", "groundspeed",
-                                "hpath", "true_psi", "mag_psi", "vh_ind_fpm"), VALUES))
-        self.values.update(paused=0, zulu_time_sec=48645.12, zulu_day=26, zulu_month=12,
+                                "hpath", "true_psi", "mag_psi", "local_vy"), VALUES))
+        self.xp.worldToLocal.side_effect = lambda lat, lon, alt: (0, alt, 0)
+        self.values.update(local_vx=0, local_vz=0, paused=0, zulu_time_sec=48645.12, zulu_day=26, zulu_month=12,
                            ellipsoid_height=3400.0)
         self.xp.getDatai.side_effect = self.xp.getDatad.side_effect = self.xp.getDataf.side_effect = (
             lambda path: self.values[path.split("/")[-1]])
@@ -365,7 +375,7 @@ class LifecycleTests(unittest.TestCase):
                 def read_fix():
                     self.assertEqual(self.tick(), plugin.INTERVAL)
                     lines = []
-                    for _ in range(14):
+                    for _ in range(17):
                         line = stream.readline()
                         lines.append(line)
                         if line.startswith(b"$GLGSV,"):
