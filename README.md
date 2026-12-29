@@ -2,15 +2,20 @@
 
 [Читать на русском](README.ru.md)
 
-XP2NMEA streams aircraft position, speed, heading and altitude from X-Plane 12 over your local network. The [plugin](plugin/) sends NMEA 0183 over TCP. The [Android app](android/) publishes the simulated position to apps that accept Android mock locations. Clients that read NMEA directly can connect without the Android app.
+XP2NMEA streams aircraft data from X-Plane 12 over your local network. **The Android app replaces GPS Connector for receiving NMEA over TCP and publishing mock locations.** No separate GPS bridge is required.
 
-**Simulation only.** Other apps on the phone may also receive the simulated position.
+| Destination | Input | Address in the navigation app |
+|---|---|---|
+| NMEA app on the same Android device | Local TCP relay | `127.0.0.1:10110` |
+| Google Maps or another system location client | Android mock location | No address required |
+| Standalone TCP client on another device | Direct connection to X-Plane | Computer's LAN IPv4 address, port `10110` |
+
+**Simulation only.** Other apps may treat the aircraft position as your actual location.
 
 ## Install the X-Plane plugin (2.2.1)
 
 1. Install [XPPython3 4.8.0](https://xppython3.readthedocs.io/en/latest/usage/installation_plugin.html).
-   Python 3.12 is bundled. No FlyWithLua or separate executable is required. When upgrading,
-   stop XP2NMEA.exe and remove NMEA.lua from FlyWithLua/Scripts.
+   Python 3.12 is bundled. No separate executable is required.
 2. Copy only [PI_XP2NMEA.py](plugin/PI_XP2NMEA.py) to
    `X-Plane 12/Resources/plugins/PythonPlugins/`. Start X-Plane and load a flight.
 3. Open **Plugins → XP2NMEA** for server controls, address and client count.
@@ -19,25 +24,36 @@ XP2NMEA streams aircraft position, speed, heading and altitude from X-Plane 12 o
    estimate. With a VPN, multiple interfaces or a **LAN IP** placeholder, check your network
    settings. Once connected, the menu shows the local address used by the latest non-loopback client.
 
-## Connect XP2NMEA for Android
+## Connect XP2NMEA on Android
 
-### External GPS on the same phone
+1. Install the APK on Android 14 or later. Join the same network as the X-Plane computer.
+2. Allow notifications for the **Stop** control. On Android 17+, allow Nearby devices for local network access.
+3. In **Settings → Available simulators**, select **X-Plane 12**. If discovery fails, enter the **computer's IPv4 address** and port **10110** under **Manual connection**. Do not enter the phone's loopback address here.
+4. Tap **Connect**. Check **Connected** and the aircraft position on **Dashboard**.
 
-1. Choose the **PC address** in XP2NMEA. Before connecting, enable **Settings → External GPS → NMEA over TCP** (off by default). Turn **Mock location** off for TCP alone; no developer options are needed. Tap **Connect**.
-2. In your navigator, choose external GPS over **TCP** at **127.0.0.1:10110**. If it rejects loopback, use the PC address and plugin port directly.
-3. Check **NMEA → Android Output** for **Listening**, a positive client count and increasing **Bytes sent**. This confirms outgoing traffic, not how the client interprets it. If binding fails, free the phone port and reconnect.
+**NMEA over TCP** and **Mock location** are both on by default and can run together. Disconnect before changing either setting. Saved settings take precedence. Streaming continues in the background. After the flight, tap **Disconnect** or **Stop** in the notification.
 
-Up to four local apps can read the stream without authentication. The phone does not expose it on Wi-Fi. All complete checksum-valid sentences, including GSA/GSV and vendor extensions, bypass Android Location. The relay can run alongside mock output, continues in the background and closes on Disconnect or Stop.
+### External GPS on the same Android device
 
-### Android system location
+1. Check **Settings → External GPS → NMEA over TCP**. For TCP alone, turn off **Mock location**. No developer options are required.
+2. With XP2NMEA connected, open your navigation app. Choose an external NMEA 0183 receiver in **TCP client** mode. Enter host **127.0.0.1** and port **10110**.
+3. In **NMEA → Android Output**, check for **Listening**, at least one client and increasing **Bytes sent**. This confirms outgoing traffic, not how the client interprets it. If binding fails, free the phone port and reconnect.
 
-**Mock location** requires plugin 2.1.0+ and app 1.0.4+. Without an RMC date or PGRME horizontal accuracy, mock publication pauses (**Incomplete**).
+Up to four local apps can read the stream without authentication. The phone does not expose it on Wi-Fi. All complete checksum-valid sentences, including GSA/GSV and vendor extensions, bypass Android Location.
 
-1. Install the APK on Android 14+ (API 34+). To build from source, open [android/](android/) in Android Studio.
-2. Turn on Location. In **Developer options → Select mock location app**, choose **XP2NMEA**.
-3. In XP2NMEA, allow notifications and, on Android 17+, Nearby devices. In **Settings**, enable **Auto discovery** and select **X-Plane 12** under **Available simulators**. The plugin broadcasts its version and TCP port every 3 seconds over UDP **10111**. If broadcasts are blocked, use **Manual connection** and enter the computer's IPv4 address and TCP port **10110**.
-4. Enable **Mock location** and tap **Connect**. Check for **Connected**, **Publishing** and an increasing **NMEA → Published** count. Select system location in your navigation app.
-5. Tap **Disconnect** or **Stop** in the notification after flying. Closing the app screen does not stop publishing.
+### Google Maps and Android system location
+
+1. Enable Android Location. In **Developer options → Select mock location app**, choose **XP2NMEA**.
+2. Enable **Mock location** in XP2NMEA and connect. Check **Publishing** and a rising **NMEA → Overview → Published** count.
+3. In Google Maps, tap **Your location** and compare the blue dot with the aircraft position. Disconnect after testing and wait for real location to return.
+
+Mock locations do not replace the phone's satellite status or system NMEA stream. Apps may reject mock fixes. **Incomplete** means the RMC date or PGRME accuracy is missing; use plugin 2.1.0 or later. The TCP relay works independently of mock authorization.
+
+## Direct connection from other apps
+
+Any NMEA 0183 TCP client on the same LAN can connect to the plugin without the Android app. Choose **TCP client**, enter the **X-Plane computer's LAN IPv4 address** and port **10110**, then connect. Check **Plugins → XP2NMEA → Clients** in X-Plane, not the phone's relay counter. Update the client if the computer's IP changes. UDP **10111** is for discovery only.
+
+## Diagnostics
 
 ### Check incoming data
 
@@ -48,21 +64,6 @@ Up to four local apps can read the stream without authentication. The phone does
 **Settings → Extended GPS output** adds available MSL, speed and track accuracy plus optional HDOP, quality, geoid separation and climb extras. Disconnect before switching profiles. Other apps may ignore extras.
 
 **NMEA → Android Output → Start monitoring** optionally requests precise location. X-Plane is the latest decoded fix. GPS and Fused are independent Android LocationManager updates, not a readout from the navigator. Compare UTC and age; samples may differ. Missing fields show `---`; fixes expire after 5 s. Not mock may show your real location. Monitoring stops in the background. Phone locations are never relayed.
-
-### Test the Lua format inside X-Plane
-
-With X-Plane closed, temporarily replace the production plugin in `Resources/plugins/PythonPlugins/` with [PI_LegacyNMEA.py](tools/PI_LegacyNMEA.py). Load a flight and use **Manual connection** with the PC's IPv4 address and TCP **10110**. This one-client XPPython3 plugin needs no Lua or relay. Every sentence ends in an XOR checksum and CRLF.
-
-The default `MODE = "android"` sends PGRMV and simulated PGRME accuracy between RMC and GGA for **Mock location**, and puts GSV last for Decode. With Mock location enabled, check that **NMEA → Valid fixes** and **Published** increase.
-
-For comparison, change `MODE` in the test file and restart X-Plane. `"original"` keeps Lua's sentence type order with corrected fields and three GSV pages for ten satellites. `"lua"` reproduces the ten historical lines with only checksums added. Neither comparison mode sends PGRME, so neither publishes mock locations. In `"lua"` mode, space-padded speeds below 10 knots can also prevent Android from decoding a fix. Restore the production plugin after testing.
-
-## Alternative TCP clients
-
-**Pronebo:** Settings → GLONASS / GPS Settings → External GPS and baro sensor →
-enter IP and port → Save. Then GLONASS / GPS → ⋮ → Map view → Connect GPS → UDP/TCP GPS.
-In 7.4, back up your settings and disable automatic external GPS connection to avoid
-freezes when no source is available.
 
 ### Checks and troubleshooting
 
@@ -78,9 +79,9 @@ The plugin logs connection events, not coordinates.
 | Event | Next check |
 |---|---|
 | `Listening` but no `Connected` from the phone | Verify PC address, port, TCP/IP input, VPN, guest Wi-Fi and client isolation. Try another TCP client on the same phone. |
-| `Connected` → `First TX` | The OS accepted the first bytes for transmission. Check Terminal in GPS Connector; a write does not prove NMEA parsing. |
+| `Connected` → `First TX` | Check **NMEA → Decode** or the receiving client. A successful write does not prove parsing. |
 | `Disconnected` or `Rejected` | See the reason on that line. With no clients, **Last** shows the last accepted IP since server start. |
-| Terminal shows NMEA but other apps receive no location | Check the GPS fix in GPS Connector, then Android mock location settings. |
+| Incoming data but no system position | Check **Mock location**, developer authorization and the **Published** count. |
 
 - **Clients** counts TCP connections, not successful GPS fixes. Check the parking position
   and watch the aircraft move on the map while taxiing.
@@ -102,7 +103,7 @@ The plugin logs connection events, not coordinates.
 - Up to 17 sentences per fix: GLRMC, PGRMV, PGRME, PTNL,GGK, GLGGA, GLGLL, GLVTG, GPHDT, GPHDM, PGRMZ, GLGSA, GLGSV × 1–6.
 - RMC, GGA and GLL share one X-Plane UTC timestamp (`sim/time/zulu_time_sec`) in hundredths of a second, e.g. `133045.12`. Invalid simulator time skips the update; the plugin never substitutes the computer clock.
 - RMC date (DDMMYY): X-Plane UTC day and month, computer UTC year. Before X-Plane 12.4.1, the plugin converts the simulator's local date to UTC. Invalid dates skip the update.
-- **ProNebo time:** starting with XP2NMEA 1.0.4, **Mock location** uses the RMC date and UTC. Compare **NMEA → Last fix UTC** with X-Plane and enable **Use GPS time** in ProNebo. Apps using the system clock still show phone time.
+- Mock locations use the RMC date and UTC. Apps using the system clock still show phone time.
 - The plugin models 24 GLONASS satellites (65–88) in three orbital planes. GSV lists all satellites above the horizon with azimuth, elevation and simulated signal. GSA, GGA, GGK and DOP use up to 12 highest satellites at or above 5° elevation. The mask is dropped if fewer than four qualify. No live ephemerides or added coordinate noise.
 - HDT/HDM: true and magnetic headings (`true_psi` and `mag_psi`). RMC includes magnetic variation. VTG reports true track (`hpath`) and magnetic track.
 - MSL altitude: GGA (m), PGRMZ (ft). The plugin reads `sim/flightmodel2/position/ellipsoid_height` in feet and sends WGS84 height in metres in `PTNL,GGK`. GGA carries WGS84 − MSL. Without valid WGS84 height, only MSL is sent. No external geoid model is needed.

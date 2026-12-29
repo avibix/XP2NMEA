@@ -146,11 +146,11 @@ class MainActivity : Activity() {
 
     private fun settingsPage(state: Bundle?): LinearLayout = column().apply {
         pad(20, 0)
-        fun toggle(name: String, key: String, initial: Boolean = true) = put(Switch(this@MainActivity).apply {
+        fun toggle(name: String, key: String) = put(Switch(this@MainActivity).apply {
             text = name
             textSize = 16f
             setTextColor(white)
-            isChecked = preferences.getBoolean(key, initial)
+            isChecked = preferences.getBoolean(key, true)
             setOnCheckedChangeListener { _, enabled ->
                 preferences.edit().putBoolean(key, enabled).apply()
                 render()
@@ -209,7 +209,7 @@ class MainActivity : Activity() {
         ip.addTextChangedListener(watcher)
         port.addTextChangedListener(watcher)
         section("EXTERNAL GPS")
-        relay = toggle("NMEA over TCP", "relay", false)
+        relay = toggle("NMEA over TCP", "relay")
         put(label("On this phone, choose external GPS in your navigator and connect to $RELAY_ADDRESS after Connect. Any local app can read the simulator stream. Mock location is optional.", 13, muted))
         section("LOCATION")
         mock = toggle("Mock location", "mock")

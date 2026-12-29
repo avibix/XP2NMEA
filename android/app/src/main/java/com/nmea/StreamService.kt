@@ -47,7 +47,7 @@ class StreamService : Service() {
         val session = Session(endpoint, prefs.getBoolean("retry", true),
             if (prefs.getBoolean("mock", true)) Gps(app, prefs.getBoolean("extended", true)) else null,
             { app.hasNetworkPermission() }, SystemClock::elapsedRealtime,
-            relayPort = if (prefs.getBoolean("relay", false)) RELAY_PORT else null)
+            relayPort = if (prefs.getBoolean("relay", true)) RELAY_PORT else null)
         owned = session
         current = session
         try {
