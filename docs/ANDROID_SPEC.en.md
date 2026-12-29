@@ -58,7 +58,7 @@ One Activity, three lightweight views. Use this dashboard as the visual referenc
 - Show TCP, fix freshness and mock publication separately. Without mock authorization, allow receive-only diagnostics. Link to Developer Options and explain how to select XP2NMEA.
 - Show last fix time, successful publication count and longest gap between publications this session. Keep 30 timestamped events with actionable errors; collapse repeats. Refresh visible UI at most twice per second.
 
-- **Dashboard → NMEA INPUT:** show the RMC date and UTC near the coordinates and decode each plugin sentence independently in its transmitted units, including all GSV pages. Distinguish missing sentences, blank fields and zero. Show checksum-valid input even without a paired fix. Never use display fields as a fallback for GPS output.
+- **Dashboard:** show the RMC date and UTC near the coordinates. **NMEA → Decode:** decode each plugin sentence independently in its transmitted units, including all GSV pages. Distinguish missing sentences, blank fields and zero. Show checksum-valid input even without a paired fix. Never use display fields as a fallback for GPS output.
 
 ### 2.1. Settings and LAN discovery
 
@@ -126,6 +126,8 @@ One Activity, three lightweight views. Use this dashboard as the visual referenc
 - ASCII, CRLF, up to 10 fixes/s. Handle fragmented and coalesced TCP reads. Limit each line to 256 bytes; on overflow discard through LF. Validate XOR between `$` and `*` against two hex digits. Count and skip corrupt lines.
 - Pair RMC (status A) and GGA (quality > 0) by identical UTC in either order. Accept GP/GN/GL. Publish once per fix. Never mix timestamps. Explicit fix loss stops mocking immediately. Use HDT and GSA for display only; never require them for publication. Ignore unsupported sentences.
 - Convert degrees/minutes to signed decimal degrees (S/W negative). Reject nonfinite or out-of-range values and invalid minutes. Speed: knots × 1852/3600 → m/s. Use RMC track, not heading. Omit blank bearing at rest, never substitute north. Accept fresh zero-speed fixes while paused.
+- Plugin 2.2.0 adds PXPNV (UTC, decimal latitude/longitude, m/s, speed and track errors) and PXPND (UTC, km/h, feet, ft/min) before GGA. Bind to the open RMC with matching UTC. Do not estimate motion on the phone. Settings → Extended GPS output controls optional accuracy and extras.
+- NMEA → GNSS: opt-in foreground monitor for system satellite and NMEA events. Precise location is optional for all other features. Never feed phone data into simulator output. Stop monitoring on pause.
 - Plugin 2.1.0 sends RMC → PGRMV → PGRME → optional PTNL,GGK → GGA. The untimed Garmin fields belong only to the open RMC, never to a later fix. Use PGRMV field 3 for climb and PGRME fields 1/3 for horizontal/vertical errors in metres. Without an RMC date or horizontal accuracy, show data but do not mock.
 - Use GGA for MSL in metres and the EHT field of PTNL,GGK for WGS84 height, matching UTC, date (MMDDYY) and position against RMC. Never derive altitude on the phone. Omit unavailable fields.
 - User selects XP2NMEA under Android Developer Options → Select mock location app. Use LocationManager GPS test provider. Preserve mock flag. Check authorization at start and handle revocation.

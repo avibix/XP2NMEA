@@ -1,6 +1,8 @@
 package com.nmea
 
 import android.Manifest.permission.ACCESS_LOCAL_NETWORK
+import android.Manifest.permission.ACCESS_FINE_LOCATION
+import android.Manifest.permission.ACCESS_COARSE_LOCATION
 import android.Manifest.permission.POST_NOTIFICATIONS
 import android.app.Activity
 import android.content.Intent
@@ -21,7 +23,14 @@ import android.widget.*
 
 class MainActivity : Activity() {
     private val dashboard by lazy { Dashboard(this) }
-    private val diagnostics by lazy { DiagnosticsView(this) }
+    private val monitor by lazy { ReceiverMonitor(this) }
+    private val diagnostics by lazy {
+        DiagnosticsView(this, monitor, ::toggleMonitor) {
+            pages[1].scrollTo(0, 0)
+            render()
+        }
+    }
+    private var startMonitor = false
     private lateinit var pages: List<ScrollView>
     private lateinit var tabs: List<TextView>
     private lateinit var command: TextView
@@ -31,6 +40,7 @@ class MainActivity : Activity() {
     private lateinit var port: EditText
     private lateinit var discover: Switch
     private lateinit var mock: Switch
+    private lateinit var extended: Switch
     private lateinit var retry: Switch
     private lateinit var setup: TextView
     private lateinit var lan: TextView
@@ -98,9 +108,18 @@ class MainActivity : Activity() {
             }, 0, WRAP, 1f).apply { pad(0, 8) }
         }
         setContentView(root)
+        diagnostics.select(state?.getInt("nmeaTab") ?: 0)
         switchTo(state?.getInt("page") ?: 0)
         onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT) {
-            if (page == 0) moveTaskToBack(true) else switchTo(0)
+            when {
+                page == 0 -> moveTaskToBack(true)
+                page == 1 && diagnostics.selected != 0 -> {
+                    diagnostics.select(0)
+                    pages[1].scrollTo(0, 0)
+                    render()
+                }
+                else -> switchTo(0)
+            }
         }
     }
 
@@ -191,6 +210,8 @@ class MainActivity : Activity() {
         section("LOCATION")
         mock = toggle("Mock location", "mock")
         setup = put(label(size = 14, color = muted))
+        extended = toggle("Extended GPS output", "extended")
+        put(label("Adds simulator accuracy and fix details. Turn off to compare with the basic GPS profile. Disconnect before switching.", 13, muted))
         link("Android Developer Options") {
             try { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
             catch (_: android.content.ActivityNotFoundException) { startActivity(Intent(Settings.ACTION_SETTINGS)) }
@@ -241,9 +262,27 @@ class MainActivity : Activity() {
         if (canAsk(ACCESS_LOCAL_NETWORK)) ask(ACCESS_LOCAL_NETWORK, 1) else appSettings()
     }
 
+    private fun toggleMonitor() {
+        when {
+            monitor.active -> monitor.stop()
+            granted(ACCESS_FINE_LOCATION) -> monitor.start()
+            request != 0 -> return
+            !canAsk(ACCESS_FINE_LOCATION) -> appSettings()
+            else -> {
+                preferences.edit().putBoolean(ACCESS_FINE_LOCATION, true).apply()
+                request = 3
+                requestPermissions(arrayOf(ACCESS_FINE_LOCATION, ACCESS_COARSE_LOCATION), request)
+            }
+        }
+        render()
+    }
+
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
         request = 0
+        if (code == 3) {
+            if (resumed) monitor.start() else startMonitor = true
+        }
         if (code == 1 && !hasNetworkPermission()) {
             pendingConnect = false
             failure = "Local network denied. Allow Nearby devices in Settings."
@@ -275,7 +314,7 @@ class MainActivity : Activity() {
         failure = null
         try {
             startForegroundService(Intent(this, StreamService::class.java))
-            switchTo(0)
+            if (page != 1 || diagnostics.selected != 2 || !monitor.active) switchTo(0)
         } catch (_: RuntimeException) {
             failure = "Cannot start service. Reopen XP2NMEA and check permissions."
         }
@@ -284,6 +323,7 @@ class MainActivity : Activity() {
     private fun render() {
         val activeSession = session
         val state = activeSession?.status ?: Status()
+        monitor.observe(state.mock)
         val network = hasNetworkPermission()
         val visible = page == 2 && resumed
         if (visible && discover.isChecked && network) {
@@ -314,9 +354,10 @@ class MainActivity : Activity() {
             0 -> dashboard.render(state, SystemClock.elapsedRealtime(), selected()?.toString() ?: "Set the PC address in Settings",
                 problem, units, if (!mock.isChecked) "Off" else if (authorized) "Ready" else "Receive only",
                 activeSession?.received().orEmpty())
-            1 -> diagnostics.render(state, activeSession?.diagnostics())
+            1 -> diagnostics.render(state, activeSession, extended.isChecked)
             2 -> {
                 listOf(ip, port, retry, mock).forEach { it.isEnabled = !state.active }
+                extended.isEnabled = !state.active && mock.isChecked
                 lan.visibility = if (network) View.GONE else View.VISIBLE
                 lan.show(if (network || !preferences.getBoolean(ACCESS_LOCAL_NETWORK, false)) "Allow local network access"
                     else "Local network denied · Allow Nearby devices", mint)
@@ -376,12 +417,17 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         resumed = true
+        if (startMonitor) {
+            startMonitor = false
+            monitor.start()
+        }
         continueConnect()
         update.run()
     }
 
     override fun onPause() {
         resumed = false
+        monitor.stop()
         command.removeCallbacks(update)
         stopDiscovery()
         super.onPause()
@@ -390,6 +436,7 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         outState.putInt("page", page)
+        outState.putInt("nmeaTab", diagnostics.selected)
         outState.putString("ip", ip.text.toString())
         outState.putString("port", port.text.toString())
         outState.putBoolean("pending", pendingConnect)

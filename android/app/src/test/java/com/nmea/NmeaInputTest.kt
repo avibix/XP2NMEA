@@ -28,12 +28,18 @@ class NmeaInputTest {
     )
 
     @Test fun allPluginSentencesDecodedWithoutMockGps() {
-        burst.joinToString("") { sentence(it) }.chunked(17).forEach { reader.feed(it.toByteArray()) }
+        val current = burst.toMutableList().apply {
+            add(4, "PXPNV,133045.12,-55.50000000,-37.25000000,51.4444,0.10,0.111")
+            add(5, "PXPND,133045.12,185.200,3280.84,1000.00")
+        }
+        current.joinToString("") { sentence(it) }.chunked(17).forEach { reader.feed(it.toByteArray()) }
         val groups = decoded()
-        assertEquals(12, groups.size)
+        assertEquals(14, groups.size)
         assertEquals("RMC  2026-12-26  13:30:45.12 UTC", session.received().rmcStamp())
         assertTrue(groups.values.all { it.received })
         fun rows(id: String) = groups.getValue(id).rows.toMap()
+        assertEquals("51.4444 m/s", rows("PXPNV")["Speed"])
+        assertEquals("1000.00 fpm", rows("PXPND")["Vertical speed"])
         assertEquals("13:30:45.12", rows("GLRMC")["UTC"])
         assertEquals("2026-12-26", rows("GLRMC")["Date (UTC)"])
         assertEquals("7.00° E", rows("GLRMC")["Magnetic variation"])

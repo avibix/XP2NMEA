@@ -62,6 +62,36 @@ class NmeaTest : Sentences {
         assertEquals(0, bad)
     }
 
+    @Test fun simulatorValuesKeepPrecisionAndStayInTheirOwnFix() {
+        val native = "PXPNV,113000.1,-47.50000035,-39.25000017,5.1512,0.10,1.112"
+        val display = "PXPND,113000.1,18.544,789.04,71.25"
+        send(rmc() + sentence(native) + sentence(display) + gga())
+        val fix = fixes.single()
+        assertEquals(-47.50000035, fix.latitude, 0.0)
+        assertEquals(-39.25000017, fix.longitude, 0.0)
+        assertEquals(5.1512, fix.speedMps, 0.0)
+        assertEquals(1.112, fix.nativeMotion?.bearingAccuracy)
+        assertEquals(71.25, fix.display?.fpm)
+        assertEquals(1.0, fix.hdop)
+        assertEquals(1, fix.quality)
+        send(rmc("113001") + sentence(native) + sentence(display) + gga("113001"))
+        assertNull(fixes.last().nativeMotion)
+        assertNull(fixes.last().display)
+        assertEquals(-47.5, fixes.last().latitude, 0.0)
+    }
+
+    @Test fun invalidNativeValuesCannotOverrideRmc() {
+        for ((i, fields) in listOf("-48,-39.25,5.14,0.1,1", "-47.5,-39.25,123,0.1,1",
+            "-47.5,-39.25,5.14,-1,1", "-47.5,-39.25,5.14,0.1,NaN").withIndex()) {
+            val utc = "11300$i"
+            send(rmc(utc) + sentence("PXPNV,$utc,$fields") + gga(utc))
+            assertNull(fixes.last().nativeMotion)
+        }
+        send(rmc(speed = "0", track = "") + sentence("PXPNV,113000.1,-47.5,-39.25,0,0.1,") + gga())
+        assertEquals(0.1, fixes.last().nativeMotion?.speedAccuracy)
+        assertNull(fixes.last().nativeMotion?.bearingAccuracy)
+    }
+
     @Test fun midnightAndSameTimeOnDifferentDates() {
         send(rmc("235959.99", date = "311225") + gga("235959.99"))
         send(gga("000000.00") + rmc("000000.00"))

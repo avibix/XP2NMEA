@@ -5,10 +5,11 @@ import socket
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 
 from XPPython3 import xp
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 DISCOVERY_ADDRESS = ("255.255.255.255", 10111)
 DISCOVERY_INTERVAL = 3.0
 PORT = 10110
@@ -18,9 +19,8 @@ WRITE_TIMEOUT = 5.0
 POSITION = "sim/flightmodel/position/"
 FIELDS = ("latitude", "longitude", "elevation", "groundspeed", "hpath", "true_psi",
           "mag_psi", "vh_ind_fpm")
-HDOP, VDOP = 0.9, 1.2
-PDOP = math.hypot(HDOP, VDOP)
 RANGE_ERROR_M = 5.0  # Simulated receiver range error, not a measured uncertainty.
+SPEED_ERROR_MPS = 0.1  # Simulated 1-sigma horizontal velocity component error.
 
 
 def log(message):
@@ -35,13 +35,73 @@ def sentence(body):
     return f"${body}*{checksum:02X}\r\n"
 
 
-# Simulated GLONASS slots 1–10 use NMEA satellite IDs 65–74.
-SATELLITES = "".join(map(sentence, (
-    f"GLGSA,A,3,65,66,67,68,69,70,71,72,73,74,,,{PDOP:.1f},{HDOP:.1f},{VDOP:.1f}",
-    "GLGSV,3,1,10,65,80,090,42,66,70,045,40,67,60,180,38,68,50,270,35",
-    "GLGSV,3,2,10,69,40,315,30,70,30,000,25,71,20,135,20,72,10,225,15",
-    "GLGSV,3,3,10,73,15,045,28,74,35,110,32",
-))).encode("ascii")
+def dilution(directions):
+    # Eliminate receiver clock bias by centering the local ENU unit vectors.
+    # Diagonal of the inverse normal matrix gives the three position variances.
+    axes = []
+    for axis in zip(*directions):
+        mean = sum(axis) / len(axis)
+        axes.append([v - mean for v in axis])
+    east, north, up = axes
+
+    def dot(a, b):
+        return sum(x * y for x, y in zip(a, b))
+
+    a, b, c = dot(east, east), dot(east, north), dot(east, up)
+    d, e, f = dot(north, north), dot(north, up), dot(up, up)
+    det = a * (d*f - e*e) - b * (b*f - c*e) + c * (b*e - c*d)
+    if det <= 1e-10:
+        return None
+    return math.sqrt((d*f - e*e + a*f - c*c) / det), math.sqrt((a*d - b*b) / det)
+
+
+@lru_cache(maxsize=1)
+def simulated_sky(calendar, hms, lat, lon, altitude):
+    # Nominal GLONASS constellation, not live ephemerides. Arbitrary initial
+    # phase at 2000-01-01 UTC. Quantize only this model, never the aircraft fix.
+    day = date(2000 + int(calendar[4:]), int(calendar[2:4]), int(calendar[:2]))
+    t = (day - date(2000, 1, 1)).days * 86400 + int(hms[:2])*3600 + int(hms[2:4])*60 + int(hms[4:])
+    phase = math.tau * (t % 40545) / 40545
+    rotation = math.tau * (t % 86164.09) / 86164.09
+    inc = math.radians(64.8)
+    phi = math.radians(lat)
+    sin_lat, cos_lat = math.sin(phi), math.cos(phi)
+    visible = []
+    for plane in range(3):
+        node = math.radians(120 * plane - lon) - rotation
+        for slot in range(8):
+            u = phase + math.radians(45 * slot + 15 * plane)
+            x, y, z = math.cos(u), math.sin(u) * math.cos(inc), math.sin(u) * math.sin(inc)
+            radial = x * math.cos(node) - y * math.sin(node)
+            east = x * math.sin(node) + y * math.cos(node)
+            north = z * cos_lat - radial * sin_lat
+            up = radial * cos_lat + z * sin_lat - (6371000 + altitude) / 25510000
+            if up <= 0:
+                continue
+            length = math.hypot(east, north, up)
+            direction = (east / length, north / length, up / length)
+            elevation = math.degrees(math.atan2(up, math.hypot(east, north)))
+            azimuth = round(math.degrees(math.atan2(east, north))) % 360
+            signal = round(24 + 24 * direction[2])
+            visible.append((elevation, 65 + plane * 8 + slot, azimuth, signal, direction))
+    # GSA carries up to 12 IDs. Prefer high elevations; keep page order stable.
+    selected = sorted(sorted(visible, reverse=True)[:12], key=lambda sat: sat[1])
+    if len(selected) < 4:
+        return None
+    dop = dilution([sat[4] for sat in selected])
+    if dop is None:
+        return None
+    hdop, vdop = dop
+    pdop = math.hypot(hdop, vdop)
+    count = len(selected)
+    ids = ",".join([str(s[1]) for s in selected] + [""] * (12 - count))
+    lines = [f"GLGSA,A,3,{ids},{pdop:.1f},{hdop:.1f},{vdop:.1f}"]
+    pages = (count + 3) // 4
+    for i in range(0, count, 4):
+        entries = ",".join(f"{prn},{round(el):02d},{az:03d},{snr}"
+                           for el, prn, az, snr, _ in selected[i:i+4])
+        lines.append(f"GLGSV,{pages},{i//4 + 1},{count:02d},{entries}")
+    return count, hdop, vdop, pdop, "".join(map(sentence, lines)).encode("ascii")
 
 
 def coordinate(value, width, hemispheres):
@@ -90,6 +150,10 @@ def nmea(stamp, calendar_date, lat, lon, altitude, speed, track, heading, magnet
     if abs(lat) > 90 or abs(lon) > 180 or speed < 0:
         return b""
 
+    sky = simulated_sky(calendar_date, stamp[:6], round(lat, 2), round(lon, 2), round(altitude, -2))
+    if sky is None:
+        return b""
+    count, hdop, vdop, pdop, satellites = sky
     pos = coordinate(lat, 2, "NS") + "," + coordinate(lon, 3, "EW")
     knots = speed * 3600 / 1852
     # East-positive declination, including when headings straddle north.
@@ -104,7 +168,7 @@ def nmea(stamp, calendar_date, lat, lon, altitude, speed, track, heading, magnet
     lines = [
         f"GLRMC,{stamp},A,{pos},{knots:.1f},{course},{calendar_date},{abs(variation):.2f},{direction}",
         f"PGRMV,{east:.2f},{north:.2f},{up:.2f}",
-        f"PGRME,{HDOP * RANGE_ERROR_M:.1f},M,{VDOP * RANGE_ERROR_M:.1f},M,{PDOP * RANGE_ERROR_M:.1f},M",
+        f"PGRME,{hdop * RANGE_ERROR_M:.1f},M,{vdop * RANGE_ERROR_M:.1f},M,{pdop * RANGE_ERROR_M:.1f},M",
     ]
     geoid = ""
     if ellipsoid is not None:
@@ -113,16 +177,22 @@ def nmea(stamp, calendar_date, lat, lon, altitude, speed, track, heading, magnet
             geoid = f"{separation:.2f}"
             # Trimble GGK uses MMDDYY, unlike RMC.
             mdy = calendar_date[2:4] + calendar_date[:2] + calendar_date[4:]
-            lines.append(f"PTNL,GGK,{stamp},{mdy},{pos},1,10,{PDOP:.1f},EHT{ellipsoid:.2f},M")
+            lines.append(f"PTNL,GGK,{stamp},{mdy},{pos},1,{count:02d},{pdop:.1f},EHT{ellipsoid:.2f},M")
+    # Native simulator values and display units. Keep these after the Garmin
+    # and Trimble fields so older clients have already captured those fields.
+    # A fixed transverse velocity error subtends a wider angle at low speed.
+    track_error = f"{math.degrees(math.atan2(SPEED_ERROR_MPS, speed)):.3f}" if course else ""
     lines.extend([
-        f"GLGGA,{stamp},{pos},1,10,{HDOP:.1f},{altitude:.2f},M,{geoid},M,,",
+        f"PXPNV,{stamp},{lat:.8f},{lon:.8f},{speed:.4f},{SPEED_ERROR_MPS:.2f},{track_error}",
+        f"PXPND,{stamp},{speed * 3.6:.3f},{altitude / 0.3048:.2f},{vsi_fpm:.2f}",
+        f"GLGGA,{stamp},{pos},1,{count:02d},{hdop:.1f},{altitude:.2f},M,{geoid},M,,",
         f"GLGLL,{pos},{stamp},A",
         f"GLVTG,{course},T,{magnetic_course},M,{knots:.1f},N,{speed * 3.6:.1f},K",
         f"GPHDT,{angle(heading)},T",
         f"GPHDM,{angle(magnetic_heading)},M",
         f"PGRMZ,{altitude / 0.3048:.0f},f,3",
     ])
-    return "".join(map(sentence, lines)).encode("ascii") + SATELLITES
+    return "".join(map(sentence, lines)).encode("ascii") + satellites
 
 
 def local_ip():

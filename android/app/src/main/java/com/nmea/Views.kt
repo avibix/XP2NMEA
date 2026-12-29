@@ -98,7 +98,6 @@ class Dashboard(private val context: Context) {
     private val lat = context.label(size = 27, mono = true, bold = true)
     private val lon = context.label(size = 27, mono = true, bold = true)
     private val rmcTime = context.label(size = 13, mono = true)
-    private val inputGroups = mutableListOf<InputSection>()
     private val metrics = mutableListOf<TextView>()
     private val mock: TextView
     private val rate: TextView
@@ -124,7 +123,7 @@ class Dashboard(private val context: Context) {
             coordinateRow("LAT", lat, 9)
             coordinateRow("LON", lon, 3)
             card.put(rmcTime, top = 10).gravity = Gravity.CENTER
-            for ((a, b) in listOf("GROUND SPEED" to "ALTITUDE", "TRACK" to "HEADING", "VERTICAL SPEED" to "SATELLITES")) {
+            for ((a, b) in listOf("GROUND SPEED" to "ALTITUDE", "TRACK" to "HEADING", "VERTICAL SPEED" to "SATELLITES (SIM)")) {
                 val r = put(context.row(), top = 18 + spacing)
                 for (title in listOf(a, b)) {
                     val cell = r.put(context.column(), 0, weight = 1f)
@@ -139,10 +138,6 @@ class Dashboard(private val context: Context) {
             last = detail("Last update")
             connected = detail("Connected")
             listOf(mock, rate, last, connected).forEach { it.minimumHeight = context.dp(31 + spacing / 2) }
-            divider(18)
-            section("NMEA INPUT")
-            put(context.label("Received fields in original units. --- means blank.", 13, muted))
-            for (group in decodeInput(emptyMap())) inputGroups += InputSection(this, group.name)
             put(Space(context), h = 16)
         }
     }
@@ -167,10 +162,10 @@ class Dashboard(private val context: Context) {
         lon.show(f?.let { coordinate(it.longitude) } ?: MISSING)
         fun angle(value: Double?) = value?.let { format("%03d°", it.roundToInt() % 360) }
         val values = listOf(
-            f?.let { if (units[1] == 0) format("%.0f kt", it.knots) else format("%.0f km/h", it.knots * 1.852) },
-            f?.msl?.let { if (units[0] == 0) format("%,.0f ft", it / .3048) else format("%,.0f m", it) }?.replace(',', ' '),
+            f?.let { if (units[1] == 0) format("%.0f kt", it.knots) else format("%.0f km/h", it.display?.kmh ?: (it.knots * 1.852)) },
+            f?.msl?.let { if (units[0] == 0) format("%,.0f ft", f.display?.feet ?: (it / .3048)) else format("%,.0f m", it) }?.replace(',', ' '),
             angle(f?.track), angle(s.heading),
-            s.climb?.let { if (units[2] == 0) format("%+.0f fpm", it * 60 / .3048) else format("%+.1f m/s", it) },
+            s.climb?.let { if (units[2] == 0) format("%+.0f fpm", f?.display?.fpm ?: (it * 60 / .3048)) else format("%+.1f m/s", it) },
             f?.satellites?.toString()
         )
         metrics.forEachIndexed { i, view -> view.show(values[i] ?: MISSING, if (values[i] == null) muted else white) }
@@ -180,7 +175,6 @@ class Dashboard(private val context: Context) {
         last.show(age(s.lastAt?.let { now - it }))
         connected.show(s.connectedAt?.let { duration(now - it) } ?: MISSING)
         rmcTime.show(packet.rmcStamp(), if ("RMC" in packet) blue else muted)
-        decodeInput(packet).forEachIndexed { i, group -> inputGroups[i].render(group) }
     }
 }
 
@@ -224,27 +218,89 @@ private class InputSection(root: LinearLayout, title: String) {
     }
 }
 
-class DiagnosticsView(context: Context) {
+internal class DiagnosticsView(context: Context, private val monitor: ReceiverMonitor,
+                               toggleMonitor: () -> Unit, private val changed: () -> Unit) {
     val root = context.column().apply { pad(20, 4) }
+    private val nav = root.put(context.row(), top = 8)
+    private val tabs = listOf("Overview", "Decode", "GNSS").mapIndexed { i, text ->
+        nav.put(context.label(text, 14, bold = true).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener { select(i); changed() }
+        }, 0, 48, 1f)
+    }
+    private val overview = root.put(context.column(), top = 12)
+    private val decoded = root.put(context.column())
+    private val receiver = root.put(context.column())
+    var selected = 0
+        private set
+
+    fun select(index: Int) {
+        selected = index
+        listOf(overview, decoded, receiver).forEachIndexed { i, view ->
+            view.visibility = if (index == i) View.VISIBLE else View.GONE
+            tabs[i].apply {
+                isSelected = index == i
+                setTextColor(if (isSelected) ink else muted)
+                background = context.box(if (isSelected) mint else panel, 10)
+            }
+        }
+    }
+
+    private val inputGroups = decoded.run {
+        section("NMEA INPUT")
+        put(context.label("Original plugin units. Satellites and accuracy are simulated. --- means blank.", 13, muted))
+        decodeInput(emptyMap()).map { InputSection(this, it.name) }
+    }
+    private val control = receiver.run {
+        section("ANDROID RECEIVER")
+        put(context.label("Optional: requests precise GPS while XP2NMEA is visible. No phone coordinates are stored or sent. Start before Connect to compare with mock GPS.", 14, muted))
+        put(context.label(size = 14, color = mint, bold = true).apply {
+            gravity = Gravity.CENTER
+            action(panel, border, toggleMonitor)
+        }, h = 48, top = 12)
+    }
+    private val receiverFields = listOf("Monitor", "GPS source", "Last GPS update", "Used / visible",
+        "Last GNSS status", "System NMEA lines", "Latest type", "Last system NMEA").map { receiver.detail(it) }
+    private val history = receiver.run {
+        put(context.label("These are Android callbacks, not X-Plane satellites. Values expire after 5 s. Monitoring stops when the app leaves the foreground.", 13, muted), top = 10)
+        section("RECEIVER EVENTS")
+        put(context.label(size = 13, mono = true))
+    }
     private val fields = listOf("TCP / fix", "Last fix UTC", "Valid fixes", "Checksum / line errors",
         "Mock location", "GPS date (UTC)", "GPS satellites", "GPS altitude (MSL)", "GPS altitude (WGS84)",
-        "GPS accuracy (H)", "GPS accuracy (V)",
-        "Published", "Longest gap").map { root.detail(it) }
-    private val events = root.run { section("SESSION EVENTS"); put(context.label(size = 13, mono = true)) }
-    private val lines = root.run { section("RECENT NMEA"); put(context.label(size = 12, mono = true), top = 4) }
+        "GPS accuracy (H)", "GPS accuracy (V)", "Motion source", "Speed accuracy", "Track accuracy",
+        "Published", "Longest gap").map { overview.detail(it) }
+    private val events = overview.run { section("SESSION EVENTS"); put(context.label(size = 13, mono = true)) }
+    private val lines = overview.run { section("RECENT NMEA"); put(context.label(size = 12, mono = true), top = 4) }
     private val stamp = java.text.SimpleDateFormat("HH:mm:ss", Locale.US)
     init {
         lines.setTextIsSelectable(true)
         lines.setLineSpacing(context.dp(4).toFloat(), 1f)
     }
 
-    fun render(s: Status, log: Diagnostics?) {
+    fun render(s: Status, session: Session?, extended: Boolean) {
+        if (selected == 1) {
+            decodeInput(session?.received().orEmpty()).forEachIndexed { i, group -> inputGroups[i].render(group) }
+            return
+        }
+        if (selected == 2) {
+            control.show(if (monitor.active) "Stop monitoring" else "Start monitoring", mint)
+            monitor.rows().forEachIndexed { i, value -> receiverFields[i].show(value) }
+            history.show(monitor.events().ifEmpty { "No events yet" }, muted)
+            return
+        }
+        val log = session?.diagnostics()
+        val native = s.publishedFix?.nativeMotion
+        val errors = native.takeIf { extended }
         fun metres(value: Double?) = value?.let { format("%.1f m", it) } ?: MISSING
         listOf(s.phase.label, utc(s.last?.utc), s.fixes.toString(), s.errors.toString(), s.mock,
             s.publishedFix?.utcDate?.toString() ?: MISSING,
             s.publishedFix?.satellites?.toString() ?: MISSING,
             metres(s.publishedFix?.msl), metres(s.publishedFix?.ellipsoid),
             metres(s.publishedFix?.accuracy), metres(s.publishedFix?.takeIf { it.ellipsoid != null }?.verticalAccuracy),
+            s.publishedFix?.let { if (native != null) "PXPNV" else "RMC" } ?: MISSING,
+            errors?.speedAccuracy?.let { "$it m/s" } ?: MISSING,
+            errors?.bearingAccuracy?.let { "$it°" } ?: MISSING,
             s.publications.toString(), age(s.maxGap)).forEachIndexed { i, value -> fields[i].show(value) }
         events.show(log?.events?.asReversed()?.joinToString("\n\n") {
             "${stamp.format(java.util.Date(it.wallTime))}  ${it.text}" + if (it.times > 1) " ×${it.times}" else ""

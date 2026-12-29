@@ -25,12 +25,13 @@ internal class NmeaInput {
         val id = fields.first()
         val key = when {
             id == "PTNL" && fields.getOrNull(1) == "GGK" -> "GGK"
-            id == "PGRMV" || id == "PGRME" || id == "PGRMZ" -> id
+            id == "PGRMV" || id == "PGRME" || id == "PGRMZ" || id == "PXPNV" || id == "PXPND" -> id
             id.length == 5 && id.take(2) in Nmea.talkers -> id.drop(2)
             else -> return
         }
         val slot = when (key) {
-            "RMC", "GGA", "GLL", "VTG", "HDT", "HDM", "GSA", "PGRMV", "PGRME", "PGRMZ", "GGK" -> key
+            "RMC", "GGA", "GLL", "VTG", "HDT", "HDM", "GSA", "PGRMV", "PGRME", "PGRMZ",
+            "PXPNV", "PXPND", "GGK" -> key
             "GSV" -> {
                 val page = fields.getOrNull(2)?.toIntOrNull() ?: return
                 if (page !in 1..9) return
@@ -165,6 +166,20 @@ internal fun decodeInput(packet: Packet): List<InputGroup> = buildList {
         row("Horizontal", number(1, " m", "M"))
         row("Vertical", number(3, " m", "M"))
         row("Total", number(5, " m", "M"))
+    }
+    group("PXPNV", "Simulator motion") {
+        row("UTC", time(1))
+        row("Latitude", number(2, "°"))
+        row("Longitude", number(3, "°"))
+        row("Speed", number(4, " m/s"))
+        row("Speed error (sim)", number(5, " m/s"))
+        row("Track error (sim)", number(6, "°"))
+    }
+    group("PXPND", "Display units") {
+        row("UTC", time(1))
+        row("Ground speed", number(2, " km/h"))
+        row("MSL altitude", number(3, " ft"))
+        row("Vertical speed", number(4, " fpm"))
     }
     group("GSA", "Active satellites") {
         row("Selection", code(1, "A" to "Auto", "M" to "Manual"))

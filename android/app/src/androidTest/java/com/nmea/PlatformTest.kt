@@ -87,6 +87,26 @@ class PlatformTest {
         assertFalse(fix.copy(satellites = null).location().extras?.containsKey("satellites") == true)
     }
 
+    @Test fun extendedOutputUsesOnlySimulatorFields() {
+        val fix = Fix("020304", 47.5, 39.9, 10.0, 87.0, 8, 100.0, -12.0,
+            LocalDate.of(2026, 12, 26), climb = -1.2, accuracy = 4.5, verticalAccuracy = 6.0,
+            nativeMotion = NativeMotion(5.1512, 0.1, 1.112), hdop = 0.9, quality = 1)
+        val extended = fix.location()
+        assertEquals(5.1512f, extended.speed, 0f)
+        assertEquals(0.1f, extended.speedAccuracyMetersPerSecond, 0f)
+        assertEquals(1.112f, extended.bearingAccuracyDegrees, 0f)
+        assertEquals(6f, extended.mslAltitudeAccuracyMeters, 0f)
+        assertFalse(extended.hasAltitude())
+        assertEquals(-1.2, extended.extras?.getDouble("verticalSpeedMps"))
+        assertEquals(0.9, extended.extras?.getDouble("hdop"))
+        assertFalse(fix.copy(track = null).location().hasBearingAccuracy())
+        val basic = fix.location(extended = false)
+        assertFalse(basic.hasSpeedAccuracy())
+        assertFalse(basic.hasBearingAccuracy())
+        assertFalse(basic.hasMslAltitudeAccuracy())
+        assertEquals(setOf("satellites"), basic.extras?.keySet())
+    }
+
     @Test fun androidLocationUsesSiAndOmitsUnknownAltitudeAndTrack() {
         val before = SystemClock.elapsedRealtimeNanos()
         val f = Fix("020304.56", -30.0, -40.0, 0.0, null, 8, 25.0, null,

@@ -1,4 +1,5 @@
 import json
+import math
 import select
 import socket
 import sys
@@ -32,7 +33,7 @@ class NmeaTests(unittest.TestCase):
         self.assertIn(b"GPHDM,083.0,M*", data)
         self.assertIn(b"PGRMV,50.66,8.93,5.08*", data)
         self.assertIn(b"1000.00,M,,M,,", data)
-        self.assertIn(b"PGRME,4.5,M,6.0,M,7.5,M*", data)
+        self.assertIn(b"$PGRME,", data)
         self.assertIn(b"PGRMZ,3281,f,3*", data)
         for line in data.splitlines(keepends=True):
             self.assertLessEqual(len(line), 82)
@@ -61,11 +62,14 @@ class NmeaTests(unittest.TestCase):
 
     def test_satellites_and_checksum(self):
         lines = plugin.nmea(NOW, "261226", *VALUES, ellipsoid=987.75).splitlines()
-        self.assertEqual(len(lines), 14)
-        self.assertEqual([line.split(b",")[0] for line in lines[:5]],
-                         [b"$GLRMC", b"$PGRMV", b"$PGRME", b"$PTNL", b"$GLGGA"])
-        self.assertIn(b"PTNL,GGK,133045.12,122626,5530.0000,S,03715.0000,W,1,10,1.5,EHT987.75,M*", lines[3])
-        self.assertIn(b"1000.00,M,-12.25,M,,*", lines[4])
+        self.assertEqual(len(lines), 13 + sum(line.startswith(b"$GLGSV") for line in lines))
+        self.assertEqual([line.split(b",")[0] for line in lines[:7]],
+                         [b"$GLRMC", b"$PGRMV", b"$PGRME", b"$PTNL", b"$PXPNV", b"$PXPND", b"$GLGGA"])
+        self.assertIn(b"PTNL,GGK,133045.12,122626,5530.0000,S,03715.0000,W,1,", lines[3])
+        self.assertIn(b",EHT987.75,M*", lines[3])
+        self.assertIn(b"PXPNV,133045.12,-55.50000000,-37.25000000,51.4444,0.10,0.111*", lines[4])
+        self.assertIn(b"PXPND,133045.12,185.200,3280.84,1000.00*", lines[5])
+        self.assertIn(b"1000.00,M,-12.25,M,,*", lines[6])
         for line in lines:
             self.assertLessEqual(len(line) + 2, 82)
             body, checksum = line[1:].split(b"*")
@@ -75,21 +79,43 @@ class NmeaTests(unittest.TestCase):
             self.assertEqual(value, 0)
         check_satellites(self, lines)
 
+    def test_sky_tracks_simulator_time_and_position(self):
+        baseline = plugin.simulated_sky("261226", "133045", 55, 37, 1000)
+        for lat, lon, stamp in [(90, 0, "000000"), (-90, 180, "235959"),
+                                (0, -180, "133045"), (55, 37, "143045")]:
+            with self.subTest(lat=lat, lon=lon, stamp=stamp):
+                sky = plugin.simulated_sky("261226", stamp, lat, lon, 1000)
+                self.assertIsNotNone(sky)
+                self.assertNotEqual(baseline[-1], sky[-1])
+                check_satellites(self, plugin.nmea(stamp, "261226", lat, lon, *VALUES[2:]).splitlines())
+        self.assertIsNone(plugin.dilution([(1, 0, 0)] * 4))
+
 
 def check_satellites(test, lines):
     fields = [line.split(b"*")[0].split(b",") for line in lines]
     gga, = [f for f in fields if f[0] == b"$GLGGA"]
     gsa, = [f for f in fields if f[0] == b"$GLGSA"]
     gsv = [f for f in fields if f[0] == b"$GLGSV"]
-    test.assertEqual(gga[6:9], [b"1", b"10", b"0.9"])
+    test.assertEqual(gga[6], b"1")
+    count = int(gga[7])
+    test.assertTrue(4 <= count <= 12)
     test.assertEqual(gsa[1:3], [b"A", b"3"])
-    test.assertEqual(gsa[13:], [b"", b"", b"1.5", gga[8], b"1.2"])
-    test.assertEqual([len(f) for f in gsv], [20, 20, 12])
+    test.assertEqual(gsa[16], gga[8])
+    errors, = [f for f in fields if f[0] == b"$PGRME"]
+    for dop, error in zip((gsa[16], gsa[17], gsa[15]), errors[1::2]):
+        test.assertAlmostEqual(float(dop) * plugin.RANGE_ERROR_M, float(error), delta=0.31)
+    test.assertAlmostEqual(math.hypot(float(gsa[16]), float(gsa[17])), float(gsa[15]), delta=0.13)
+    test.assertEqual(len(gsv), (count + 3) // 4)
     for i, f in enumerate(gsv, 1):
-        test.assertEqual(f[1:4], [b"3", str(i).encode(), gga[7]])
+        test.assertEqual(f[1:4], [str(len(gsv)).encode(), str(i).encode(), gga[7]])
+        test.assertIn(len(f), (8, 12, 16, 20))
+        for j in range(4, len(f), 4):
+            test.assertTrue(0 <= int(f[j+1]) <= 90 and 0 <= int(f[j+2]) < 360)
+            test.assertTrue(0 < int(f[j+3]) <= 99)
     ids = [sat for f in gsv for sat in f[4::4]]
-    test.assertEqual(ids, gsa[3:13])
-    test.assertEqual(list(map(int, ids)), list(range(65, 75)))
+    test.assertEqual(len(set(ids)), count)
+    test.assertEqual(gsa[3:15], ids + [b""] * (12 - count))
+    test.assertTrue(all(65 <= int(prn) <= 88 for prn in ids))
 
 
 class ServerTests(unittest.TestCase):
@@ -182,7 +208,7 @@ class LifecycleTests(unittest.TestCase):
                     patch.object(plugin.time, "monotonic", side_effect=[10, 12.9, 13]):
                 self.tick()
                 self.assertEqual(json.loads(receiver.recv(1024)), {
-                    "service": "XP2NMEA", "version": "2.1.0", "simulator": "X-Plane 12",
+                    "service": "XP2NMEA", "version": "2.2.0", "simulator": "X-Plane 12",
                     "port": self.p.server.listener.getsockname()[1],
                 })
                 self.tick()
@@ -290,7 +316,8 @@ class LifecycleTests(unittest.TestCase):
                 self.values["zulu_time_sec"] = seconds
                 data, status = self.p.read_nmea()
                 self.assertEqual(status, "")
-                rmc, _, _, ggk, gga, gll = [line.split(b",") for line in data.splitlines()[:6]]
+                rmc, _, _, ggk, native, display, gga, gll = [line.split(b",") for line in data.splitlines()[:8]]
+                self.assertEqual([native[1], display[1]], [expected, expected])
                 self.assertEqual(ggk[2], expected)
                 self.assertEqual([rmc[1], gga[1], gll[5]], [expected] * 3)
         self.xp.getDataf.assert_any_call("sim/time/zulu_time_sec")
@@ -301,7 +328,7 @@ class LifecycleTests(unittest.TestCase):
             self.values["zulu_time_sec"] = 48645 + tick / 10
             data, _ = self.p.read_nmea()
             expected = f"133045.{tick}0".encode()
-            rmc, _, _, _, gga = data.splitlines()[:5]
+            rmc, _, _, _, _, _, gga = data.splitlines()[:7]
             self.assertEqual(rmc.split(b",")[1], expected)
             self.assertEqual(gga.split(b",")[1], expected)
 
@@ -340,7 +367,15 @@ class LifecycleTests(unittest.TestCase):
             with client.makefile("rb") as stream:
                 def read_fix():
                     self.assertEqual(self.tick(), plugin.INTERVAL)
-                    return b"".join(stream.readline() for _ in range(14))
+                    lines = []
+                    for _ in range(16):
+                        line = stream.readline()
+                        lines.append(line)
+                        if line.startswith(b"$GLGSV,"):
+                            total, page = line.split(b",")[1:3]
+                            if page == total:
+                                return b"".join(lines)
+                    self.fail("Missing final GSV page")
 
                 live = read_fix()
                 self.assertIn(b"$GLRMC,133045.12,", live)
@@ -361,6 +396,7 @@ class LifecycleTests(unittest.TestCase):
                 self.assertIn(b"$GLRMC,020000.50,", read_fix())
                 self.assertIn(b"5530.0000,S", paused)
                 self.assertIn(b"GLVTG,,T,,M,0.0,N,0.0,K", paused)
+                self.assertIn(b",0.0000,0.10,*", paused)
                 self.assertIn(b"GPHDM,083.0,M*", paused)
                 self.assertIn(b"EHT1036.32,M*", paused)
                 self.assertIn(b"PGRMV,0.00,0.00,0.00*", paused)

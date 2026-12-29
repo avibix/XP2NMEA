@@ -8,19 +8,25 @@ import java.time.format.ResolverStyle
 import java.util.Locale
 import kotlin.math.abs
 
+data class NativeMotion(val speedMps: Double, val speedAccuracy: Double, val bearingAccuracy: Double?)
+data class DisplayUnits(val kmh: Double, val feet: Double, val fpm: Double)
+
 data class Fix(
     val utc: String, val latitude: Double, val longitude: Double,
     val knots: Double, val track: Double?, val satellites: Int?,
     val msl: Double?, val separation: Double?,
     val utcDate: LocalDate?,
     val ellipsoid: Double? = null, val climb: Double? = null,
-    val accuracy: Double? = null, val verticalAccuracy: Double? = null
+    val accuracy: Double? = null, val verticalAccuracy: Double? = null,
+    val nativeMotion: NativeMotion? = null, val display: DisplayUnits? = null,
+    val hdop: Double? = null, val quality: Int? = null
 ) {
     val utcMillis: Long? = utcDate?.atTime(
         utc.substring(0, 2).toInt(), utc.substring(2, 4).toInt(), utc.substring(4, 6).toInt(),
         utc.substringAfter('.', "").take(3).padEnd(3, '0').toInt() * 1_000_000
     )?.toInstant(ZoneOffset.UTC)?.toEpochMilli()
-    val speedMps get() = knots * 1852 / 3600
+    // Older senders supply only knots. Never derive speed from position deltas.
+    val speedMps get() = nativeMotion?.speedMps ?: (knots * 1852 / 3600)
 }
 
 interface Sentences {
@@ -60,8 +66,13 @@ class Nmea(
         var accuracy: Double? = null
         var verticalAccuracy: Double? = null
         var ellipsoid: Double? = null
+        var native: NativeMotion? = null
+        var preciseLat: Double? = null
+        var preciseLon: Double? = null
+        var display: DisplayUnits? = null
     }
-    private data class Height(val satellites: Int?, val msl: Double?, val geoid: Double?)
+    private data class Height(val satellites: Int?, val msl: Double?, val geoid: Double?,
+                              val hdop: Double?, val quality: Int)
     private class Pairing(val started: Long, var motion: Motion? = null, var height: Height? = null)
     private val pending = linkedMapOf<String, Pairing>()
     private val recent = ArrayDeque<Pair<LocalDate?, String>>()
@@ -96,13 +107,37 @@ class Nmea(
         fun field(i: Int) = f.getOrNull(i).orEmpty()
         // Garmin velocity and accuracy have no UTC. Only accept extensions
         // immediately following a valid RMC in this connection, before its GGA.
-        if (id == "PGRMV" || id == "PGRME" || (id == "PTNL" && field(1) == "GGK")) {
+        if (id == "PGRMV" || id == "PGRME" || id == "PXPNV" || id == "PXPND" ||
+            (id == "PTNL" && field(1) == "GGK")) {
             val utc = previous ?: return
             val pair = pending[utc] ?: return
             if (now() - pair.started >= 2000) return
             val motion = pair.motion ?: return
             activeUtc = utc
             when (id) {
+                "PXPNV" -> {
+                    if (field(1) != utc || f.size != 7) return
+                    val lat = number(field(2))?.takeIf { abs(it) <= 90 } ?: return
+                    val lon = number(field(3))?.takeIf { abs(it) <= 180 } ?: return
+                    // RMC rounds minutes to four decimal places and knots to one.
+                    if (abs(lat - motion.lat) > 0.00000085 || abs(lon - motion.lon) > 0.00000085) return
+                    val speed = number(field(4))?.takeIf { it in 0.0..10000.0 } ?: return
+                    if (abs(speed * 3600 / 1852 - motion.speed) > 0.051) return
+                    val speedError = number(field(5))?.takeIf { it in 0.0..999.9 } ?: return
+                    val angleError = if (motion.track == null || field(6).isEmpty()) null
+                        else number(field(6))?.takeIf { it in 0.0..180.0 } ?: return
+                    motion.native = NativeMotion(speed, speedError, angleError)
+                    motion.preciseLat = lat
+                    motion.preciseLon = lon
+                }
+                "PXPND" -> {
+                    if (field(1) != utc || f.size != 5) return
+                    motion.display = DisplayUnits(
+                        number(field(2))?.takeIf { it in 0.0..36000.0 } ?: return,
+                        number(field(3))?.takeIf { abs(it) <= 4e6 } ?: return,
+                        number(field(4))?.takeIf { abs(it) <= 2e5 } ?: return
+                    )
+                }
                 "PGRMV" -> if (f.size == 4 && number(field(1)) != null && number(field(2)) != null) {
                     motion.climb = number(field(3))?.takeIf { abs(it) <= 999.99 }
                 }
@@ -165,7 +200,7 @@ class Nmea(
             fun metres(i: Int) = number(field(i))?.takeIf { field(i + 1) == "M" && abs(it) <= 1e6 }
             val altitude = if (field(9).isEmpty()) null else metres(9) ?: return
             val geoid = if (field(11).isEmpty()) null else metres(11) ?: return
-            p.height = Height(satellites, altitude, geoid)
+            p.height = Height(satellites, altitude, geoid, number(field(8))?.takeIf { it in 0.0..999.9 }, quality)
         }
         val m = p.motion
         val h = p.height
@@ -179,8 +214,9 @@ class Nmea(
         if (key in recent) return
         recent.addLast(key)
         if (recent.size > 64) recent.removeFirst()
-        sink.fix(Fix(utc, m.lat, m.lon, m.speed, m.track, h.satellites, h.msl, h.geoid, m.date,
-            m.ellipsoid, m.climb, m.accuracy, m.verticalAccuracy))
+        sink.fix(Fix(utc, m.preciseLat ?: m.lat, m.preciseLon ?: m.lon, m.speed, m.track,
+            h.satellites, h.msl, h.geoid, m.date, m.ellipsoid, m.climb, m.accuracy,
+            m.verticalAccuracy, m.native, m.display, h.hdop, h.quality))
     }
 
     companion object {

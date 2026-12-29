@@ -18,7 +18,7 @@ fun Context.mockAllowed(): Boolean = try {
     false
 }
 
-fun Fix.location() = Location(GPS_PROVIDER).also { result ->
+fun Fix.location(extended: Boolean = true) = Location(GPS_PROVIDER).also { result ->
     result.time = requireNotNull(utcMillis)
     result.elapsedRealtimeNanos = SystemClock.elapsedRealtimeNanos()
     result.latitude = latitude
@@ -27,17 +27,31 @@ fun Fix.location() = Location(GPS_PROVIDER).also { result ->
     result.speed = speedMps.toFloat()
     track?.let { result.bearing = it.toFloat() }
     // Older GPS clients read the GGA satellites-in-use count from Location extras.
-    satellites?.let { count ->
-        result.extras = Bundle().apply { putInt("satellites", count) }
+    val extras = Bundle()
+    satellites?.let { extras.putInt("satellites", it) }
+    if (extended) {
+        nativeMotion?.let {
+            result.speedAccuracyMetersPerSecond = it.speedAccuracy.toFloat()
+            if (track != null) it.bearingAccuracy?.let { error -> result.bearingAccuracyDegrees = error.toFloat() }
+        }
+        // Optional hints for clients that understand these keys, not GNSS injection.
+        hdop?.let { extras.putDouble("hdop", it) }
+        quality?.let { extras.putInt("fixQuality", it) }
+        separation?.let { extras.putDouble("geoidSeparationMeters", it) }
+        climb?.let { extras.putDouble("verticalSpeedMps", it) }
     }
-    msl?.let { result.mslAltitudeMeters = it }
+    if (!extras.isEmpty) result.extras = extras
+    msl?.let {
+        result.mslAltitudeMeters = it
+        if (extended) verticalAccuracy?.let { error -> result.mslAltitudeAccuracyMeters = error.toFloat() }
+    }
     ellipsoid?.let {
         result.altitude = it
         verticalAccuracy?.let { error -> result.verticalAccuracyMeters = error.toFloat() }
     }
 }
 
-class Gps(private val context: Context) : GpsOutput {
+class Gps(private val context: Context, private val extended: Boolean = true) : GpsOutput {
     private val manager = context.getSystemService(LocationManager::class.java)!!
     private val properties = ProviderProperties.Builder()
         .setHasSatelliteRequirement(true)
@@ -45,7 +59,7 @@ class Gps(private val context: Context) : GpsOutput {
         .setHasSpeedSupport(true)
         .setHasBearingSupport(true)
         .setAccuracy(ProviderProperties.ACCURACY_FINE)
-        .setPowerUsage(ProviderProperties.POWER_USAGE_LOW)
+        .setPowerUsage(if (extended) ProviderProperties.POWER_USAGE_HIGH else ProviderProperties.POWER_USAGE_LOW)
         .build()
     private var installed = false
 
@@ -58,7 +72,7 @@ class Gps(private val context: Context) : GpsOutput {
             installed = true
             manager.setTestProviderEnabled(GPS_PROVIDER, true)
         }
-        manager.setTestProviderLocation(GPS_PROVIDER, value.location())
+        manager.setTestProviderLocation(GPS_PROVIDER, value.location(extended))
         return value
     }
 
