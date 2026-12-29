@@ -23,7 +23,7 @@ class NmeaTest : Sentences {
     private var loss = 0
     private var degrees: Double? = null
     private var dimension: Int? = null
-    override fun line(raw: String, validChecksum: Boolean) { if (!validChecksum) bad++ }
+    override fun line(raw: String, fields: List<String>?) { if (fields == null) bad++ }
     override fun fix(value: Fix) { fixes.add(value) }
     override fun lost() { loss++ }
     override fun heading(value: Double?) { degrees = value }

@@ -97,6 +97,8 @@ class Dashboard(private val context: Context) {
     private val fix = context.label(size = 13, mono = true, bold = true)
     private val lat = context.label(size = 27, mono = true, bold = true)
     private val lon = context.label(size = 27, mono = true, bold = true)
+    private val rmcTime = context.label(size = 13, mono = true)
+    private val inputGroups = mutableListOf<InputSection>()
     private val metrics = mutableListOf<TextView>()
     private val mock: TextView
     private val rate: TextView
@@ -121,6 +123,7 @@ class Dashboard(private val context: Context) {
             }
             coordinateRow("LAT", lat, 9)
             coordinateRow("LON", lon, 3)
+            card.put(rmcTime, top = 10).gravity = Gravity.CENTER
             for ((a, b) in listOf("GROUND SPEED" to "ALTITUDE", "TRACK" to "HEADING", "VERTICAL SPEED" to "SATELLITES")) {
                 val r = put(context.row(), top = 18 + spacing)
                 for (title in listOf(a, b)) {
@@ -136,10 +139,16 @@ class Dashboard(private val context: Context) {
             last = detail("Last update")
             connected = detail("Connected")
             listOf(mock, rate, last, connected).forEach { it.minimumHeight = context.dp(31 + spacing / 2) }
+            divider(18)
+            section("NMEA INPUT")
+            put(context.label("Received fields in original units. --- means blank.", 13, muted))
+            for (group in decodeInput(emptyMap())) inputGroups += InputSection(this, group.name)
+            put(Space(context), h = 16)
         }
     }
 
-    fun render(s: Status, now: Long, address: String, problem: String?, units: List<Int>, mockHint: String) {
+    internal fun render(s: Status, now: Long, address: String, problem: String?, units: List<Int>,
+                        mockHint: String, packet: Packet) {
         val delay = s.retryAt?.let { "  ·  ${maxOf(0, it - now + 999) / 1000}s" }.orEmpty()
         val state = if (s.connectedAt != null) "CONNECTED" else s.phase.label.uppercase()
         status.show("●  $state$delay", if (s.connectedAt != null) mint else if (s.active) amber else muted)
@@ -170,6 +179,48 @@ class Dashboard(private val context: Context) {
         rate.show(s.rate?.let { format("%.1f Hz", it) } ?: MISSING)
         last.show(age(s.lastAt?.let { now - it }))
         connected.show(s.connectedAt?.let { duration(now - it) } ?: MISSING)
+        rmcTime.show(packet.rmcStamp(), if ("RMC" in packet) blue else muted)
+        decodeInput(packet).forEachIndexed { i, group -> inputGroups[i].render(group) }
+    }
+}
+
+private class InputSection(root: LinearLayout, title: String) {
+    private val context = root.context
+    private val header = root.put(context.row(), top = 18)
+    private val source = header.put(context.label(size = 13, mono = true, bold = true), WRAP)
+    private val body = root.put(context.column(), top = 5)
+    private val rows = mutableListOf<Pair<TextView, TextView>>()
+
+    init {
+        header.put(context.label(title, 14, white, bold = true), 0, weight = 1f).pad(10, 4)
+        body.background = context.box(panel, 12, border)
+        body.pad(12, 6)
+    }
+
+    fun render(group: InputGroup) {
+        source.show(if (group.received) group.id else "${group.id} · Missing", if (group.received) mint else amber)
+        body.visibility = if (group.received) View.VISIBLE else View.GONE
+        if (!group.received) return
+        while (rows.size < group.rows.size) {
+            val line = body.put(context.row()).apply { minimumHeight = context.dp(32) }
+            val label = line.put(context.label(size = 13, color = muted), 0, weight = 0.43f)
+            val value = line.put(context.label(size = 13, mono = true), 0, weight = 0.57f)
+            value.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            rows += label to value
+        }
+        rows.forEachIndexed { i, (label, value) ->
+            val row = group.rows.getOrNull(i)
+            (label.parent as View).visibility = if (row == null) View.GONE else View.VISIBLE
+            if (row != null) {
+                label.show(row.first, muted)
+                val color = when (row.second) {
+                    null -> muted
+                    "Missing", "Invalid" -> amber
+                    else -> white
+                }
+                value.show(row.second ?: MISSING, color)
+            }
+        }
     }
 }
 

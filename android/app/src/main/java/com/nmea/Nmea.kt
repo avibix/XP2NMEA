@@ -24,7 +24,8 @@ data class Fix(
 }
 
 interface Sentences {
-    fun line(raw: String, validChecksum: Boolean)
+    // Null fields indicate a bad checksum or an oversized line.
+    fun line(raw: String, fields: List<String>?)
     fun fix(value: Fix)
     fun lost()
     fun heading(value: Double?)
@@ -45,7 +46,7 @@ class Nmea(
             if (b == 10.toByte()) {
                 if (length > buffer.size) {
                     activeUtc = null
-                    sink.line("[Line exceeds 256 bytes]", false)
+                    sink.line("[Line exceeds 256 bytes]", null)
                 } else if (length > 0) parse(String(buffer, 0, length, Charsets.US_ASCII).removeSuffix("\r"))
                 length = 0
             } else if (length < buffer.size) buffer[length++] = b
@@ -88,10 +89,9 @@ class Nmea(
     private fun parse(s: String) {
         val previous = activeUtc
         activeUtc = null
-        val ok = checksum(s)
-        sink.line(s, ok)
-        if (!ok) return
-        val f = s.substring(1, s.length - 3).split(',')
+        val f = if (checksum(s)) s.substring(1, s.length - 3).split(',') else null
+        sink.line(s, f)
+        if (f == null) return
         val id = f.first()
         fun field(i: Int) = f.getOrNull(i).orEmpty()
         // Garmin velocity and accuracy have no UTC. Only accept extensions
@@ -184,24 +184,24 @@ class Nmea(
     }
 
     companion object {
-        private val talkers = setOf("GP", "GN", "GL")
+        internal val talkers = setOf("GP", "GN", "GL")
         private val dateFormat = DateTimeFormatter.ofPattern("ddMMuu", Locale.ROOT)
             .withResolverStyle(ResolverStyle.STRICT)
         private val ggkDate = DateTimeFormatter.ofPattern("MMddyy", Locale.ROOT)
 
-        private fun parseDate(raw: String): LocalDate? {
+        internal fun parseDate(raw: String): LocalDate? {
             return try {
                 LocalDate.parse(raw, dateFormat)
             } catch (_: DateTimeParseException) {
                 null
             }
         }
-        private val time = Regex("""(?:[01]\d|2[0-3])[0-5]\d[0-5]\d(?:\.\d+)?""")
+        internal val time = Regex("""(?:[01]\d|2[0-3])[0-5]\d[0-5]\d(?:\.\d+)?""")
         private val decimal = Regex("""-?\d+(?:\.\d+)?""")
-        private fun number(s: String) = if (decimal.matches(s)) s.toDoubleOrNull()?.takeIf { it.isFinite() } else null
+        internal fun number(s: String) = if (decimal.matches(s)) s.toDoubleOrNull()?.takeIf { it.isFinite() } else null
         private fun angle(s: String) = number(s)?.takeIf { it >= 0 && it < 360 }
 
-        private fun coordinate(s: String, hemi: String, lat: Boolean): Double? {
+        internal fun coordinate(s: String, hemi: String, lat: Boolean): Double? {
             val digits = if (lat) 2 else 3
             if (s.substringBefore('.').length != digits + 2 || !decimal.matches(s) || s.startsWith('-')) return null
             val degrees = s.take(digits).toInt()

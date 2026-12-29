@@ -58,6 +58,8 @@ One Activity, three lightweight views. Use this dashboard as the visual referenc
 - Show TCP, fix freshness and mock publication separately. Without mock authorization, allow receive-only diagnostics. Link to Developer Options and explain how to select XP2NMEA.
 - Show last fix time, successful publication count and longest gap between publications this session. Keep 30 timestamped events with actionable errors; collapse repeats. Refresh visible UI at most twice per second.
 
+- **Dashboard → NMEA INPUT:** show the RMC date and UTC near the coordinates and decode each plugin sentence independently in its transmitted units, including all GSV pages. Distinguish missing sentences, blank fields and zero. Show checksum-valid input even without a paired fix. Never use display fields as a fallback for GPS output.
+
 ### 2.1. Settings and LAN discovery
 
 ```text

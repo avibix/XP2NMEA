@@ -19,15 +19,21 @@ XP2NMEA streams aircraft position, speed, heading and altitude from X-Plane 12 o
    estimate. With a VPN, multiple interfaces or a **LAN IP** placeholder, check your network
    settings. Once connected, the menu shows the local address used by the latest non-loopback client.
 
-## Connect XP2NMEA for Android (1.0.4)
+## Connect XP2NMEA for Android (1.0.5)
 
-For **Mock location**, update both the plugin to 2.1.0 and the app to 1.0.4. Without an RMC date or PGRME horizontal accuracy, the app only displays data and diagnostics (**Incomplete**).
+**Mock location** requires plugin 2.1.0+ and app 1.0.4+. Without an RMC date or PGRME horizontal accuracy, the app only displays data and diagnostics (**Incomplete**).
 
 1. Install the APK on Android 17 (API 37). To build from source, open [android/](android/) in Android Studio.
 2. Turn on Location. In **Developer options → Select mock location app**, choose **XP2NMEA**.
 3. In XP2NMEA, allow nearby devices and notifications. In **Settings**, enable **Auto discovery** and select **X-Plane 12** under **Available simulators**. The plugin broadcasts its version and TCP port every 3 seconds over UDP **10111**. If broadcasts are blocked, use **Manual connection** and enter the computer's IPv4 address and TCP port **10110**.
 4. Enable **Mock location** and tap **Connect**. Check for **Connected**, **Publishing** and an increasing **NMEA → Published** count. Select system location in your navigation app.
 5. Tap **Disconnect** or **Stop** in the notification after flying. Closing the app screen does not stop publishing.
+
+### Check incoming data
+
+**Dashboard** shows RMC date and UTC below the coordinates. Scroll to **NMEA INPUT** for each sentence in its original units, even in **Receive only** mode or without a complete fix. Compare UTC in RMC, GGA, GLL and PTNL,GGK with the X-Plane Zulu clock. The remaining groups show velocity, errors, headings, tracks, altitude, DOP and individual satellite observations across all GSV pages.
+
+**Missing** means no checksum-valid sentence or page arrived for that update. `---` means a blank or absent field, **Invalid** means a field could not be decoded, and zero remains zero. PTNL,GGK is optional when WGS84 height is unavailable. The **NMEA** tab shows raw lines and checksum errors. Decoding does not change mock GPS output.
 
 ## Alternative TCP clients
 

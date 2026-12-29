@@ -312,7 +312,8 @@ class MainActivity : Activity() {
             }
         when (page) {
             0 -> dashboard.render(state, SystemClock.elapsedRealtime(), selected()?.toString() ?: "Set the PC address in Settings",
-                problem, units, if (!mock.isChecked) "Off" else if (authorized) "Ready" else "Receive only")
+                problem, units, if (!mock.isChecked) "Off" else if (authorized) "Ready" else "Receive only",
+                activeSession?.received().orEmpty())
             1 -> diagnostics.render(state, activeSession?.diagnostics())
             2 -> {
                 listOf(ip, port, retry, mock).forEach { it.isEnabled = !state.active }

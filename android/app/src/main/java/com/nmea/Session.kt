@@ -85,6 +85,7 @@ class Session(
     @Volatile private var socket: Socket? = null
     private val events = ArrayDeque<Event>()
     private val lines = ArrayDeque<String>()
+    private val input = NmeaInput()
     private val parser = Nmea(this, clock)
     private val arrivals = ArrayDeque<Long>()
     private var lastPublication: Long? = null
@@ -95,6 +96,7 @@ class Session(
     private var lastDimension = 0L
 
     @Synchronized fun diagnostics() = Diagnostics(lines.toList(), events.toList())
+    @Synchronized internal fun received() = input.snapshot(clock())
 
     @Synchronized fun startFailed(message: String) {
         event(message)
@@ -233,6 +235,7 @@ class Session(
 
     @Synchronized private fun fail(reason: String, retry: Boolean): Long? {
         if (stopped) return null
+        input.clear()
         clearFix()
         event(reason)
         val delay = if (retry) retryDelay(failures++) else null
@@ -244,17 +247,19 @@ class Session(
     @Synchronized fun stop() {
         if (stopped) return
         cancelled.countDown()
+        input.clear()
         try { socket?.close() } catch (_: IOException) {}
         clearFix()
         event("Session stopped")
         status = status.copy(phase = Phase.STOPPED, connectedAt = null, retryAt = null, mock = "Off")
     }
 
-    @Synchronized override fun line(raw: String, validChecksum: Boolean) {
+    @Synchronized override fun line(raw: String, fields: List<String>?) {
         if (stopped) return
         if (lines.size == 20) lines.removeFirst()
-        lines.addLast(if (validChecksum) raw else "! $raw")
-        if (!validChecksum) status = status.copy(errors = status.errors + 1)
+        lines.addLast(if (fields != null) raw else "! $raw")
+        if (fields == null) status = status.copy(errors = status.errors + 1)
+        else input.accept(fields, clock())
     }
 
     @Synchronized override fun lost() {
