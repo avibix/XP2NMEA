@@ -11,6 +11,8 @@ import android.os.Looper
 import android.os.SystemClock
 import kotlin.concurrent.thread
 
+fun Context.hasNetworkPermission() = android.os.Build.VERSION.SDK_INT < 37 || granted(ACCESS_LOCAL_NETWORK)
+
 fun Context.granted(permission: String) = checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 val Context.preferences get() = getSharedPreferences("xp2nmea", Context.MODE_PRIVATE)
 
@@ -44,13 +46,13 @@ class StreamService : Service() {
         val app = applicationContext
         val session = Session(endpoint, prefs.getBoolean("retry", true),
             if (prefs.getBoolean("mock", true)) Gps(app) else null,
-            { app.granted(ACCESS_LOCAL_NETWORK) }, SystemClock::elapsedRealtime)
+            { app.hasNetworkPermission() }, SystemClock::elapsedRealtime)
         owned = session
         current = session
         try {
             startForeground(ID, notification(session.status), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         } catch (_: SecurityException) {
-            session.startFailed("Cannot start service. Check Nearby devices permission.")
+            session.startFailed("Cannot start service. Try again with XP2NMEA open.")
             finishSession()
             return START_NOT_STICKY
         }

@@ -1,6 +1,6 @@
 # XP2NMEA Android releases
 
-The Android app has its own version numbers. The 1.0.5 APK uses version code 6 and package `com.nmea`. Increase both the version number and version code in `app/build.gradle.kts` for the next update. Update the version and filename in `SETUP.ru.md` before packaging.
+The Android app has its own version numbers. The 1.0.6 APK uses version code 7 and package `com.nmea`. Increase both the version number and version code in `app/build.gradle.kts` for the next update. Update the version and filename in `SETUP.ru.md` before packaging.
 
 ## Signing identity
 

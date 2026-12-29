@@ -42,7 +42,7 @@ class PlatformTest {
 
     @Test fun discoverLocalUdpBeaconsWithinSixSeconds() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assumeTrue(context.granted(android.Manifest.permission.ACCESS_LOCAL_NETWORK))
+        assumeTrue(context.hasNetworkPermission())
         val ip = NetworkInterface.getNetworkInterfaces().toList()
             .flatMap { it.inetAddresses.toList() }
             .filterIsInstance<Inet4Address>().firstOrNull { it.isSiteLocalAddress }

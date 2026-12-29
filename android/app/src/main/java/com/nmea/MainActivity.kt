@@ -244,7 +244,7 @@ class MainActivity : Activity() {
     override fun onRequestPermissionsResult(code: Int, permissions: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, permissions, results)
         request = 0
-        if (code == 1 && !granted(ACCESS_LOCAL_NETWORK)) {
+        if (code == 1 && !hasNetworkPermission()) {
             pendingConnect = false
             failure = "Local network denied. Allow Nearby devices in Settings."
         }
@@ -266,7 +266,7 @@ class MainActivity : Activity() {
 
     private fun continueConnect() {
         if (!pendingConnect || request != 0 || !resumed || running) return
-        if (!granted(ACCESS_LOCAL_NETWORK)) return askNetwork()
+        if (!hasNetworkPermission()) return askNetwork()
         if (!granted(POST_NOTIFICATIONS) && !preferences.getBoolean(POST_NOTIFICATIONS, false)) {
             return ask(POST_NOTIFICATIONS, 2)
         }
@@ -284,7 +284,7 @@ class MainActivity : Activity() {
     private fun render() {
         val activeSession = session
         val state = activeSession?.status ?: Status()
-        val network = granted(ACCESS_LOCAL_NETWORK)
+        val network = hasNetworkPermission()
         val visible = page == 2 && resumed
         if (visible && discover.isChecked && network) {
             if (discovery == null) discovery = Discovery()

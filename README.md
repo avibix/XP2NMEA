@@ -19,13 +19,13 @@ XP2NMEA streams aircraft position, speed, heading and altitude from X-Plane 12 o
    estimate. With a VPN, multiple interfaces or a **LAN IP** placeholder, check your network
    settings. Once connected, the menu shows the local address used by the latest non-loopback client.
 
-## Connect XP2NMEA for Android (1.0.5)
+## Connect XP2NMEA for Android (1.0.6)
 
 **Mock location** requires plugin 2.1.0+ and app 1.0.4+. Without an RMC date or PGRME horizontal accuracy, the app only displays data and diagnostics (**Incomplete**).
 
-1. Install the APK on Android 17 (API 37). To build from source, open [android/](android/) in Android Studio.
+1. Install the APK on Android 14+ (API 34+). To build from source, open [android/](android/) in Android Studio.
 2. Turn on Location. In **Developer options → Select mock location app**, choose **XP2NMEA**.
-3. In XP2NMEA, allow nearby devices and notifications. In **Settings**, enable **Auto discovery** and select **X-Plane 12** under **Available simulators**. The plugin broadcasts its version and TCP port every 3 seconds over UDP **10111**. If broadcasts are blocked, use **Manual connection** and enter the computer's IPv4 address and TCP port **10110**.
+3. In XP2NMEA, allow notifications and, on Android 17+, Nearby devices. In **Settings**, enable **Auto discovery** and select **X-Plane 12** under **Available simulators**. The plugin broadcasts its version and TCP port every 3 seconds over UDP **10111**. If broadcasts are blocked, use **Manual connection** and enter the computer's IPv4 address and TCP port **10110**.
 4. Enable **Mock location** and tap **Connect**. Check for **Connected**, **Publishing** and an increasing **NMEA → Published** count. Select system location in your navigation app.
 5. Tap **Disconnect** or **Stop** in the notification after flying. Closing the app screen does not stop publishing.
 
