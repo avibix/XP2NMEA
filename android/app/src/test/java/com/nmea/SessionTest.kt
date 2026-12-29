@@ -3,6 +3,7 @@ package com.nmea
 import org.junit.Assert.*
 import org.junit.Test
 import java.net.ServerSocket
+import java.net.InetAddress
 import java.net.Socket
 import java.net.SocketAddress
 import java.util.concurrent.CountDownLatch
@@ -48,6 +49,78 @@ class SessionTest {
         val end = System.nanoTime() + 3_000_000_000
         while (!condition() && System.nanoTime() < end) Thread.sleep(5)
         assertTrue(condition())
+    }
+
+    @Test fun externalGpsForwardsCompleteSentencesWithoutMockOrFix() {
+        ServerSocket(0).use { server ->
+            server.soTimeout = 3000
+            val s = Session(Endpoint("127.0.0.1", server.localPort), false, null,
+                { true }, now::get, relayPort = 0)
+            val worker = thread { s.run() }
+            try {
+                server.accept().use { upstream ->
+                    val port = requireNotNull(s.relayStatus?.port)
+                    Socket("127.0.0.1", port).use { first ->
+                        Socket("127.0.0.1", port).use { second ->
+                            waitFor { s.relayStatus?.clients == 2 }
+                            val sky = sentence("GLGSV,1,1,01,65,56,128,40")
+                            val rest = sentence("GPHDT,093.12,T") + sentence("PTEST,0,,42")
+                            upstream.send("bad\r\n" + sky.take(8))
+                            upstream.send(sky.drop(8) + "x".repeat(300) + "\r\n" + rest)
+                            val expected = (sky + rest).toByteArray()
+                            for (peer in listOf(first, second)) {
+                                peer.soTimeout = 2000
+                                val actual = ByteArray(expected.size)
+                                java.io.DataInputStream(peer.getInputStream()).readFully(actual)
+                                assertArrayEquals(expected, actual)
+                            }
+                            waitFor { s.relayStatus?.bytes == expected.size * 2L }
+                            assertEquals(2L, s.status.errors)
+                            assertEquals(0L, s.status.publications)
+                            now.addAndGet(3000)
+                            upstream.send(sky)
+                            waitFor { s.relayStatus?.bytes == (expected.size + sky.length) * 2L }
+                            now.addAndGet(3000)
+                            upstream.send(rest)
+                            for (peer in listOf(first, second)) {
+                                val actual = ByteArray(expected.size)
+                                java.io.DataInputStream(peer.getInputStream()).readFully(actual)
+                                assertArrayEquals(expected, actual)
+                            }
+                            assertEquals(Phase.STALE, s.status.phase)
+                            s.stop()
+                            assertEquals(-1, first.getInputStream().read())
+                            assertEquals(-1, second.getInputStream().read())
+                        }
+                    }
+                }
+            } finally {
+                s.stop()
+                worker.join(1500)
+                assertFalse(worker.isAlive)
+            }
+        }
+    }
+
+    @Test fun occupiedRelayPortDoesNotStopMockPublication() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { occupied ->
+            ServerSocket(0).use { server ->
+                server.soTimeout = 3000
+                val s = Session(Endpoint("127.0.0.1", server.localPort), false, gps,
+                    { true }, now::get, relayPort = occupied.localPort)
+                val worker = thread { s.run() }
+                try {
+                    server.accept().use { source ->
+                        source.send(streamRmc() + gga())
+                        waitFor { s.status.publications == 1L }
+                        assertEquals("Bind failed", s.relayStatus?.state)
+                    }
+                } finally {
+                    s.stop()
+                    worker.join(1500)
+                }
+            }
+        }
     }
 
     @Test fun replayStallReconnectAndStopRead() = replay { s, server ->

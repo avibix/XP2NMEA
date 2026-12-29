@@ -40,6 +40,7 @@ class MainActivity : Activity() {
     private lateinit var port: EditText
     private lateinit var discover: Switch
     private lateinit var mock: Switch
+    private lateinit var relay: Switch
     private lateinit var extended: Switch
     private lateinit var retry: Switch
     private lateinit var setup: TextView
@@ -145,11 +146,11 @@ class MainActivity : Activity() {
 
     private fun settingsPage(state: Bundle?): LinearLayout = column().apply {
         pad(20, 0)
-        fun toggle(name: String, key: String) = put(Switch(this@MainActivity).apply {
+        fun toggle(name: String, key: String, initial: Boolean = true) = put(Switch(this@MainActivity).apply {
             text = name
             textSize = 16f
             setTextColor(white)
-            isChecked = preferences.getBoolean(key, true)
+            isChecked = preferences.getBoolean(key, initial)
             setOnCheckedChangeListener { _, enabled ->
                 preferences.edit().putBoolean(key, enabled).apply()
                 render()
@@ -207,6 +208,9 @@ class MainActivity : Activity() {
         }
         ip.addTextChangedListener(watcher)
         port.addTextChangedListener(watcher)
+        section("EXTERNAL GPS")
+        relay = toggle("NMEA over TCP", "relay", false)
+        put(label("On this phone, choose external GPS in your navigator and connect to $RELAY_ADDRESS after Connect. Any local app can read the simulator stream. Mock location is optional.", 13, muted))
         section("LOCATION")
         mock = toggle("Mock location", "mock")
         setup = put(label(size = 14, color = muted))
@@ -323,7 +327,7 @@ class MainActivity : Activity() {
     private fun render() {
         val activeSession = session
         val state = activeSession?.status ?: Status()
-        monitor.observe(state.mock)
+        monitor.checkPermission()
         val network = hasNetworkPermission()
         val visible = page == 2 && resumed
         if (visible && discover.isChecked && network) {
@@ -345,27 +349,30 @@ class MainActivity : Activity() {
         val problem = if (!network && preferences.getBoolean(ACCESS_LOCAL_NETWORK, false))
             "Local network denied. Allow Nearby devices in Settings."
             else failure ?: state.problem ?: when {
-                state.active && state.mock == "Unauthorized" -> "Receive only. Select XP2NMEA in Developer Options."
-                state.active && state.mock == "Incomplete" -> "Receive only. Check RMC date and PGRME (plugin 2.1.0+)."
+                state.active && activeSession?.relayStatus?.state == "Bind failed" -> "External GPS unavailable. Check port $RELAY_PORT on this phone."
+                state.active && activeSession?.relayStatus?.state == "Denied" -> "External GPS denied by Android."
+                state.active && state.mock == "Unauthorized" -> "Mock GPS off. Select XP2NMEA in Developer Options."
+                state.active && state.mock == "Incomplete" -> "Mock GPS paused. Check RMC date and PGRME (plugin 2.1.0+)."
                 state.active && !granted(POST_NOTIFICATIONS) -> "Notification controls disabled. Use Disconnect to stop."
                 else -> null
             }
         when (page) {
             0 -> dashboard.render(state, SystemClock.elapsedRealtime(), selected()?.toString() ?: "Set the PC address in Settings",
                 problem, units, if (!mock.isChecked) "Off" else if (authorized) "Ready" else "Receive only",
-                activeSession?.received().orEmpty())
+                activeSession?.received().orEmpty(), activeSession?.relayStatus.takeIf { state.active })
             1 -> diagnostics.render(state, activeSession, extended.isChecked)
             2 -> {
-                listOf(ip, port, retry, mock).forEach { it.isEnabled = !state.active }
+                listOf(ip, port, retry, mock, relay).forEach { it.isEnabled = !state.active }
                 extended.isEnabled = !state.active && mock.isChecked
                 lan.visibility = if (network) View.GONE else View.VISIBLE
                 lan.show(if (network || !preferences.getBoolean(ACCESS_LOCAL_NETWORK, false)) "Allow local network access"
                     else "Local network denied · Allow Nearby devices", mint)
                 notifications.visibility = if (granted(POST_NOTIFICATIONS)) View.GONE else View.VISIBLE
                 setup.show(when {
+                    !mock.isChecked && relay.isChecked -> "External GPS only. Android location stays unchanged."
                     !mock.isChecked -> "Receive only. Positions stay in XP2NMEA."
                     authorized -> "XP2NMEA is authorized. Simulated positions can reach other apps."
-                    else -> "Receive only until you open Developer Options → Select mock location app → XP2NMEA."
+                    else -> "For mock GPS, open Developer Options → Select mock location app → XP2NMEA."
                 }, if (!authorized && mock.isChecked) amber else muted)
                 showServers(state.active, network)
             }

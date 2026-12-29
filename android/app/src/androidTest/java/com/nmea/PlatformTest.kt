@@ -76,6 +76,35 @@ class PlatformTest {
         assertNull(beacon("::1", sample))
     }
 
+    @Test fun androidOutputShowsOnlyObservedFieldsAndExpiresOldFixes() {
+        val location = Fix("020304", 47.5, 39.9, 0.0, 0.0, 0, 0.0, -12.0,
+            LocalDate.of(2026, 12, 26), ellipsoid = -12.0, climb = 0.0, accuracy = 4.5,
+            verticalAccuracy = 5.0, hdop = 1.0, quality = 1).location()
+        location.elapsedRealtimeNanos = 1_000_000_000L
+        location.isMock = true
+        val gps = outputColumn(location, 1100)
+        assertEquals("Mock", gps.state)
+        assertEquals(0, gps.satellites)
+        assertEquals(0.0, gps.climb)
+        assertEquals(0.0, gps.msl)
+        assertEquals(-12.0, gps.ellipsoid)
+        assertEquals(5.0, gps.mslError)
+        assertEquals(0.0, gps.track)
+        assertEquals(0.0, gps.speed)
+        location.extras = null
+        location.removeSpeed()
+        location.removeBearing()
+        location.isMock = false
+        val fused = outputColumn(location, 1200)
+        assertEquals("Not mock", fused.state)
+        assertNull(fused.satellites)
+        assertNull(fused.hdop)
+        assertNull(fused.climb)
+        assertNull(fused.speed)
+        assertNull(fused.track)
+        assertEquals(OutputColumn("Stale", 5000L), outputColumn(location, 6000))
+    }
+
     @Test fun gpsExtrasUseOnlyTheCurrentFixSatelliteCount() {
         val fix = Fix("020304", 47.5, 39.9, 125.0, 87.0, 10, 100.0, -12.0,
             LocalDate.of(2026, 12, 26), accuracy = 4.5)

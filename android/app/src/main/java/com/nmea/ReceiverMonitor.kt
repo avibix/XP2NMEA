@@ -2,143 +2,138 @@ package com.nmea
 
 import android.Manifest.permission.ACCESS_FINE_LOCATION
 import android.content.Context
-import android.content.pm.PackageManager
-import android.location.GnssStatus
+import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
-import android.location.OnNmeaMessageListener
 import android.os.SystemClock
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
-// Activity-owned, main-thread only. No path from receiver callbacks to Session or Gps.
+// Activity only. Each column comes from its own callback, never from the submitted Fix.
 internal class ReceiverMonitor(private val context: Context) {
     private val manager = context.getSystemService(LocationManager::class.java)!!
-    private var listening: Listeners? = null
-    private var message = "Off"
-    private var statusTime: Long? = null
-    private var nmeaTime: Long? = null
-    private var locationTime: Long? = null
-    private var source = MISSING
-    private var satellites = MISSING
-    private var sentence = MISSING
-    private var count = 0L
-    private var lastMock = ""
-    private var lastSignals = ""
-    private val history = ArrayDeque<String>()
-    val active get() = listening != null
-
-    private fun event(text: String) {
-        if (history.size >= 8) history.removeFirst()
-        val now = java.time.LocalTime.now()
-        history.addLast(format("%02d:%02d:%02d  %s", now.hour, now.minute, now.second, text))
-    }
-
-    // A separate instance per start prevents queued events from a previous run.
-    private inner class Listeners : GnssStatus.Callback() {
-        override fun onStarted() {
-            if (listening === this) event("GNSS started")
-        }
-
-        override fun onStopped() {
-            if (listening !== this) return
-            statusTime = null
-            satellites = MISSING
-            event("GNSS stopped")
-        }
-
-        override fun onSatelliteStatusChanged(status: GnssStatus) {
-            if (listening !== this) return
-            val used = (0 until status.satelliteCount).count { status.usedInFix(it) }
-            satellites = "$used / ${status.satelliteCount}"
-            statusTime = SystemClock.elapsedRealtime()
-        }
-
-        val nmea = OnNmeaMessageListener { line, _ ->
-            if (listening === this) {
-                // Keep only the sentence identifier, never hardware coordinates.
-                sentence = line.take(16).substringBefore(',').substringBefore('*').trim()
-                nmeaTime = SystemClock.elapsedRealtime()
-                count++
-            }
-        }
-
-        val location = LocationListener { value ->
-            if (listening === this) {
-                source = if (value.isMock) "Mock" else "Not mock"
-                locationTime = SystemClock.elapsedRealtime()
-            }
-        }
-    }
+    private val providers = listOf(LocationManager.GPS_PROVIDER, LocationManager.FUSED_PROVIDER)
+    private val subscriptions = mutableMapOf<String, LocationListener>()
+    private val positions = mutableMapOf<String, Location>()
+    private val states = mutableMapOf<String, String>()
+    val active get() = subscriptions.isNotEmpty()
 
     fun start() {
         if (active) return
-        if (context.checkSelfPermission(ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
-            message = "Precise location required"
-            return
-        }
-        val callbacks = Listeners()
-        listening = callbacks
-        count = 0
-        sentence = MISSING
-        lastMock = ""
-        lastSignals = ""
-        history.clear()
-        try {
-            val executor = context.mainExecutor
-            val gnss = manager.registerGnssStatusCallback(executor, callbacks)
-            val nmea = manager.addNmeaListener(executor, callbacks.nmea)
-            // A status listener alone does not request GPS fixes. Observe whether
-            // Android actually delivers mock locations before and after Connect.
-            manager.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, executor, callbacks.location)
-            message = "Listening"
-            if (!gnss) event("GNSS registration failed")
-            if (!nmea) event("NMEA registration failed")
-            if (!manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) event("GPS disabled in Android")
-        } catch (_: SecurityException) {
-            stop("Location denied")
-        } catch (_: RuntimeException) {
-            stop("GPS unavailable")
+        if (!context.granted(ACCESS_FINE_LOCATION)) return stop("Denied")
+        for (provider in providers) {
+            if (!manager.hasProvider(provider)) {
+                states[provider] = "Unavailable"
+                continue
+            }
+            val listener = object : LocationListener {
+                override fun onLocationChanged(location: Location) {
+                    if (subscriptions[provider] === this) positions[provider] = location
+                }
+
+                override fun onProviderDisabled(name: String) {
+                    if (subscriptions[provider] !== this) return
+                    positions.remove(provider)
+                    states[provider] = "Disabled"
+                }
+
+                override fun onProviderEnabled(name: String) {
+                    if (subscriptions[provider] === this) states[provider] = "Waiting"
+                }
+            }
+            try {
+                states[provider] = if (manager.isProviderEnabled(provider)) "Waiting" else "Disabled"
+                manager.requestLocationUpdates(provider, 250L, 0f, context.mainExecutor, listener)
+                subscriptions[provider] = listener
+            } catch (_: SecurityException) {
+                states[provider] = "Denied"
+            } catch (_: IllegalArgumentException) {
+                states[provider] = "Unavailable"
+            }
         }
     }
 
     fun stop(reason: String = "Off") {
-        val callbacks = listening ?: return
-        listening = null
-        runCatching { manager.removeUpdates(callbacks.location) }
-        runCatching { manager.removeNmeaListener(callbacks.nmea) }
-        runCatching { manager.unregisterGnssStatusCallback(callbacks) }
-        message = reason
-        locationTime = null
-        statusTime = null
-        nmeaTime = null
-        source = MISSING
-        satellites = MISSING
-        sentence = MISSING
+        subscriptions.values.forEach { runCatching { manager.removeUpdates(it) } }
+        subscriptions.clear()
+        positions.clear()
+        providers.forEach { states[it] = reason }
     }
 
-    fun observe(mock: String) {
-        if (!active) return
-        if (!context.granted(ACCESS_FINE_LOCATION)) return stop("Permission revoked")
+    fun checkPermission() {
+        if (active && !context.granted(ACCESS_FINE_LOCATION)) stop("Denied")
+    }
+
+    fun columns(status: Status): List<OutputColumn> {
         val now = SystemClock.elapsedRealtime()
-        fun receiving(time: Long?) = if (time != null && now - time < 5000) "live" else "silent"
-        val signals = "GNSS ${receiving(statusTime)} · NMEA ${receiving(nmeaTime)}"
-        if (signals != lastSignals) {
-            lastSignals = signals
-            event(signals)
-        }
-        if (mock != lastMock) {
-            lastMock = mock
-            event("XP2NMEA: $mock · NMEA $count")
+        val source = status.last.takeIf { status.fresh }
+        return listOf(OutputColumn(
+            status.phase.label, status.lastAt?.let { now - it },
+            source?.utcMillis, source?.latitude, source?.longitude, source?.msl, source?.ellipsoid,
+            source?.speedMps, source?.track, source?.satellites, source?.hdop, source?.climb,
+            source?.quality, source?.separation, source?.accuracy, source?.verticalAccuracy,
+            source?.nativeMotion?.speedAccuracy, source?.nativeMotion?.bearingAccuracy
+        )) + providers.map { provider ->
+            positions[provider]?.let { outputColumn(it, now) } ?: OutputColumn(states[provider] ?: "Off")
         }
     }
+}
 
-    fun rows(): List<String> {
-        val now = SystemClock.elapsedRealtime()
-        fun since(time: Long?) = age(time?.let { now - it })
-        fun fresh(time: Long?, value: String) = if (time != null && now - time < 5000) value else MISSING
-        return listOf(message, fresh(locationTime, source), since(locationTime),
-            fresh(statusTime, satellites), since(statusTime), count.toString(),
-            fresh(nmeaTime, sentence), since(nmeaTime))
+internal fun outputColumn(location: Location, now: Long): OutputColumn = with(location) {
+    val elapsed = (now - elapsedRealtimeNanos / 1_000_000L).coerceAtLeast(0)
+    if (elapsed >= 5000) return@with OutputColumn("Stale", elapsed)
+    val details = extras
+    fun extra(key: String) = details?.takeIf { it.containsKey(key) }?.getDouble(key)
+    fun integer(key: String) = details?.takeIf { it.containsKey(key) }?.getInt(key)
+    OutputColumn(
+        if (isMock) "Mock" else "Not mock", elapsed, time, latitude, longitude,
+        if (hasMslAltitude()) mslAltitudeMeters else null,
+        if (hasAltitude()) altitude else null,
+        if (hasSpeed()) speed.toDouble() else null,
+        if (hasBearing()) bearing.toDouble() else null,
+        integer("satellites"), extra("hdop"), extra("verticalSpeedMps"),
+        integer("fixQuality"), extra("geoidSeparationMeters"),
+        if (hasAccuracy()) accuracy.toDouble() else null,
+        if (hasVerticalAccuracy()) verticalAccuracyMeters.toDouble() else null,
+        if (hasSpeedAccuracy()) speedAccuracyMetersPerSecond.toDouble() else null,
+        if (hasBearingAccuracy()) bearingAccuracyDegrees.toDouble() else null,
+        if (hasMslAltitudeAccuracy()) mslAltitudeAccuracyMeters.toDouble() else null
+    )
+}
+
+internal data class OutputColumn(
+    val state: String, val ageMs: Long? = null, val utcMs: Long? = null,
+    val latitude: Double? = null, val longitude: Double? = null,
+    val msl: Double? = null, val ellipsoid: Double? = null,
+    val speed: Double? = null, val track: Double? = null,
+    val satellites: Int? = null, val hdop: Double? = null, val climb: Double? = null,
+    val quality: Int? = null, val separation: Double? = null,
+    val horizontalError: Double? = null, val verticalError: Double? = null,
+    val speedError: Double? = null, val trackError: Double? = null, val mslError: Double? = null
+) {
+    fun rows(): List<Pair<String, String?>> {
+        val stamp = utcMs?.let { Instant.ofEpochMilli(it).atOffset(ZoneOffset.UTC) }
+        fun number(value: Double?) = value?.let { format("%.2f", it) }
+        return listOf(
+            "Source" to state, "Fix age" to age(ageMs),
+            "Date · UTC" to stamp?.toLocalDate()?.toString(), "Time · UTC" to stamp?.format(timeFormat),
+            "Latitude · °" to latitude?.let { format("%.6f", it) },
+            "Longitude · °" to longitude?.let { format("%.6f", it) },
+            "Altitude MSL · m" to number(msl), "Altitude WGS84 · m" to number(ellipsoid),
+            "Ground speed · m/s" to number(speed), "Track · °" to number(track),
+            "Satellites" to satellites?.toString(), "HDOP" to number(hdop),
+            "Vertical speed · m/s" to number(climb), "Fix quality" to quality?.toString(),
+            "Geoid separation · m" to number(separation),
+            "Horizontal accuracy · m" to number(horizontalError),
+            "Vertical accuracy · m" to number(verticalError),
+            "Speed accuracy · m/s" to number(speedError), "Track accuracy · °" to number(trackError),
+            "MSL accuracy · m" to number(mslError)
+        )
     }
 
-    fun events() = history.asReversed().joinToString("\n\n")
+    companion object {
+        private val timeFormat = DateTimeFormatter.ofPattern("HH:mm:ss.SSS", Locale.US)
+    }
 }

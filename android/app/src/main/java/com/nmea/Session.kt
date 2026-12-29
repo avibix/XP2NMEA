@@ -76,8 +76,11 @@ class Session(
     private val output: GpsOutput?,
     private val lanAllowed: () -> Boolean,
     private val clock: () -> Long,
+    relayPort: Int? = null,
     private val socketFactory: () -> Socket = { Socket() }
 ) : Sentences {
+    private val relay = relayPort?.let { NmeaRelay(it) }
+    internal val relayStatus get() = relay?.status
     @Volatile var status = Status(endpoint, Phase.CONNECTING, mock = if (output == null) "Off" else "Checking")
         private set
     private val cancelled = CountDownLatch(1)
@@ -91,6 +94,7 @@ class Session(
     private var lastPublication: Long? = null
     private var lastAuthCheck = Long.MIN_VALUE
     private var deadlineBase = 0L
+    private var lastSentence = 0L
     private var failures = 0
     private var lastHeading = 0L
     private var lastDimension = 0L
@@ -118,6 +122,8 @@ class Session(
             synchronized(this) {
                 if (stopped) return
                 event("Connecting to $endpoint")
+                relay?.start()
+                relayStatus?.let { event("External GPS: ${it.state} · 127.0.0.1:${it.port ?: RELAY_PORT}") }
                 checkMock()
             }
             while (!stopped) {
@@ -140,6 +146,8 @@ class Session(
                         e is NoRouteToHostException -> "PC unreachable. Check Wi-Fi and the PC address."
                         e is ConnectException -> "Cannot connect. Check the simulator, TCP port and firewall."
                         e is EOFException -> "Server closed the connection. Check the simulator."
+                        e is SocketTimeoutException && status.connectedAt != null && relayStatus?.port != null ->
+                            "No valid NMEA for 5 s. Check the simulator."
                         e is SocketTimeoutException && status.connectedAt != null ->
                             "No valid fix for 5 s. Check the NMEA stream."
                         e is SocketTimeoutException -> "Connection timed out. Check Wi-Fi and the PC address."
@@ -167,12 +175,14 @@ class Session(
         synchronized(this) {
             if (stopped) return
             deadlineBase = clock()
+            lastSentence = deadlineBase
             status = status.copy(phase = Phase.WAITING, connectedAt = deadlineBase, problem = null)
             event("TCP connected to $endpoint")
+            relay?.poll()
         }
         var timeout = 0
         while (!stopped) {
-            val nextDeadline = deadlineBase + if (status.phase == Phase.STALE) 5000 else 2000
+            val nextDeadline = if (status.phase == Phase.STALE) streamDeadline() else deadlineBase + 2000
             val remaining = (nextDeadline - clock()).coerceIn(1, 200).toInt()
             if (timeout != remaining) {
                 timeout = remaining
@@ -183,8 +193,12 @@ class Session(
             checkDeadline()
             if (n < 0) throw EOFException("Server closed the connection")
             if (n > 0) parser.feed(bytes, n)
+            if (relay != null) synchronized(this) { relay.poll() }
         }
     }
+
+    // A navigator can still use valid NMEA without an RMC/GGA pair, e.g. on pause.
+    private fun streamDeadline() = (if (relayStatus?.port != null) lastSentence else deadlineBase) + 5000L
 
     @Synchronized private fun checkDeadline() {
         if (stopped) return
@@ -195,7 +209,7 @@ class Session(
             status = status.copy(phase = Phase.STALE)
             event("No fresh fix for 2 s. GPS output paused.")
         }
-        if (elapsed >= 5000) throw SocketTimeoutException("No valid fix for 5 s")
+        if (now >= streamDeadline()) throw SocketTimeoutException("No usable data for 5 s")
         if (now - lastHeading >= 2000 && status.heading != null) status = status.copy(heading = null)
         if (now - lastDimension >= 2000 && status.dimension != null) status = status.copy(dimension = null)
         if (now - lastAuthCheck >= 500) {
@@ -210,7 +224,7 @@ class Session(
         if (!output.authorized()) {
             if (status.mock != "Unauthorized") {
                 removeProvider()
-                event("Receive only. Select XP2NMEA as the mock location app.")
+                event("$mockFallback Select XP2NMEA as the mock location app.")
                 status = status.copy(mock = "Unauthorized")
             }
         } else if (status.mock != "Publishing" && status.mock != "Incomplete") {
@@ -226,6 +240,8 @@ class Session(
         }
         if (status.mock == "Publishing") status = status.copy(mock = "Ready", publishedFix = null)
     }
+
+    private val mockFallback get() = if (relayStatus?.port != null) "Mock GPS off." else "Receive only."
 
     private fun clearFix() {
         removeProvider()
@@ -247,6 +263,7 @@ class Session(
     @Synchronized fun stop() {
         if (stopped) return
         cancelled.countDown()
+        relay?.close()
         input.clear()
         try { socket?.close() } catch (_: IOException) {}
         clearFix()
@@ -259,7 +276,11 @@ class Session(
         if (lines.size == 20) lines.removeFirst()
         lines.addLast(if (fields != null) raw else "! $raw")
         if (fields == null) status = status.copy(errors = status.errors + 1)
-        else input.accept(fields, clock())
+        else {
+            lastSentence = clock()
+            relay?.enqueue(raw)
+            input.accept(fields, lastSentence)
+        }
     }
 
     @Synchronized override fun lost() {
@@ -298,7 +319,7 @@ class Session(
         if (value.utcMillis == null || value.accuracy == null) {
             if (status.mock != "Incomplete") {
                 removeProvider()
-                event("Receive only. Missing RMC date or PGRME accuracy. Use XP2NMEA plugin 2.1.0 or later.")
+                event("$mockFallback Missing RMC date or PGRME accuracy. Use XP2NMEA plugin 2.1.0 or later.")
                 status = status.copy(mock = "Incomplete", publishedFix = null)
             }
             return
@@ -314,7 +335,7 @@ class Session(
             removeProvider()
             val denied = e is SecurityException
             status = status.copy(mock = if (denied) "Unauthorized" else "Failed")
-            event(if (denied) "Receive only. Select XP2NMEA as the mock location app."
+            event(if (denied) "$mockFallback Select XP2NMEA as the mock location app."
                 else "GPS output failed. Check Android location settings. ${e.message.orEmpty()}")
         }
     }

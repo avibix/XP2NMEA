@@ -96,7 +96,7 @@ One Activity, three lightweight views. Use this dashboard as the visual referenc
 └─────────────────────────────────┘
 ```
 
-- Persist both switches (default ON), selected endpoint and display units (ft/m, kt/km/h, fpm/m/s). Unit choices never change Android API units. Mock Location OFF means receive-only; ON requires system authorization.
+- Persist both switches (default ON), selected endpoint and display units (ft/m, kt/km/h, fpm/m/s). Unit choices never change Android API units. Mock Location OFF disables only mock publication; ON requires system authorization.
 - While the TCP server is running, the updated plugin broadcasts the following UTF-8 JSON on the LAN every 3 s, even with no clients. Use nonblocking UDP, destination port **10111**. Advertise the actual plugin version and TCP port. Discovery errors must not stop TCP.
 
 ```json
@@ -127,7 +127,8 @@ One Activity, three lightweight views. Use this dashboard as the visual referenc
 - Pair RMC (status A) and GGA (quality > 0) by identical UTC in either order. Accept GP/GN/GL. Publish once per fix. Never mix timestamps. Explicit fix loss stops mocking immediately. Use HDT and GSA for display only; never require them for publication. Ignore unsupported sentences.
 - Convert degrees/minutes to signed decimal degrees (S/W negative). Reject nonfinite or out-of-range values and invalid minutes. Speed: knots × 1852/3600 → m/s. Use RMC track, not heading. Omit blank bearing at rest, never substitute north. Accept fresh zero-speed fixes while paused.
 - The production plugin 2.1.0 does not send PXPNV or PXPND. Android decodes RMC coordinates and converts knots to m/s for Location. Never estimate motion from consecutive fixes. Settings → Extended GPS output controls optional accuracy and extras.
-- NMEA → GNSS: opt-in foreground monitor for system satellite and NMEA events. Precise location is optional for all other features. Never feed phone data into simulator output. Stop monitoring on pause.
+- NMEA → Android Output: show local TCP status, clients and bytes sent. With optional foreground precise location, compare the last simulator fix with independent LocationManager GPS and Fused updates. Expire readings after 5 s and stop monitoring on pause. Never forward phone positions.
+- NMEA over TCP (off by default): listen only on 127.0.0.1:10110, up to 4 nonblocking clients. Relay checksum-valid sentences with CRLF independently of mock authorization. While listening, count the 5 s reconnect timeout from the last valid sentence, without extending mock fix freshness. Test Pronebo's external TCP input separately from the system mode.
 - Plugin 2.1.0 sends RMC → PGRMV → PGRME → optional PTNL,GGK → GGA. The untimed Garmin fields belong only to the open RMC, never to a later fix. Use PGRMV field 3 for climb and PGRME fields 1/3 for horizontal/vertical errors in metres. Without an RMC date or horizontal accuracy, show data but do not mock.
 - Use GGA for MSL in metres and the EHT field of PTNL,GGK for WGS84 height, matching UTC, date (MMDDYY) and position against RMC. Never derive altitude on the phone. Omit unavailable fields.
 - User selects XP2NMEA under Android Developer Options → Select mock location app. Use LocationManager GPS test provider. Preserve mock flag. Check authorization at start and handle revocation.

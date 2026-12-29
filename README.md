@@ -19,9 +19,19 @@ XP2NMEA streams aircraft position, speed, heading and altitude from X-Plane 12 o
    estimate. With a VPN, multiple interfaces or a **LAN IP** placeholder, check your network
    settings. Once connected, the menu shows the local address used by the latest non-loopback client.
 
-## Connect XP2NMEA for Android (1.0.7)
+## Connect XP2NMEA for Android
 
-**Mock location** requires plugin 2.1.0+ and app 1.0.4+. Without an RMC date or PGRME horizontal accuracy, the app only displays data and diagnostics (**Incomplete**).
+### External GPS on the same phone
+
+1. Choose the **PC address** in XP2NMEA. Before connecting, enable **Settings → External GPS → NMEA over TCP** (off by default). Turn **Mock location** off for TCP alone; no developer options are needed. Tap **Connect**.
+2. In your navigator, choose external GPS over **TCP** at **127.0.0.1:10110**. If it rejects loopback, use the PC address and plugin port directly.
+3. Check **NMEA → Android Output** for **Listening**, a positive client count and increasing **Bytes sent**. This confirms outgoing traffic, not how the client interprets it. If binding fails, free the phone port and reconnect.
+
+Up to four local apps can read the stream without authentication. The phone does not expose it on Wi-Fi. All complete checksum-valid sentences, including GSA/GSV and vendor extensions, bypass Android Location. The relay can run alongside mock output, continues in the background and closes on Disconnect or Stop.
+
+### Android system location
+
+**Mock location** requires plugin 2.1.0+ and app 1.0.4+. Without an RMC date or PGRME horizontal accuracy, mock publication pauses (**Incomplete**).
 
 1. Install the APK on Android 14+ (API 34+). To build from source, open [android/](android/) in Android Studio.
 2. Turn on Location. In **Developer options → Select mock location app**, choose **XP2NMEA**.
@@ -37,7 +47,7 @@ XP2NMEA streams aircraft position, speed, heading and altitude from X-Plane 12 o
 
 **Settings → Extended GPS output** adds available MSL, speed and track accuracy plus optional HDOP, quality, geoid separation and climb extras. Disconnect before switching profiles. Other apps may ignore extras.
 
-**NMEA → GNSS → Start monitoring** requests precise location only for an optional foreground test. Compare Android GPS source, used/visible satellites and system NMEA counts before Connect, during Publishing and after Disconnect. Values expire after 5 s; leaving the app stops monitoring. Phone coordinates are not stored or forwarded. Mock location does not inject system NMEA or satellite status.
+**NMEA → Android Output → Start monitoring** optionally requests precise location. X-Plane is the latest decoded fix. GPS and Fused are independent Android LocationManager updates, not a readout from the navigator. Compare UTC and age; samples may differ. Missing fields show `---`; fixes expire after 5 s. Not mock may show your real location. Monitoring stops in the background. Phone locations are never relayed.
 
 ### Test the Lua format inside X-Plane
 
@@ -77,7 +87,7 @@ The plugin logs connection events, not coordinates.
 - **Paused:** the plugin keeps the connection and last position, reports zero speed,
   blank track and X-Plane UTC. If the simulator clock stops, timestamps repeat.
   The Android app ignores duplicate fixes, pauses publication after 2 seconds and
-  attempts to reconnect after 5 seconds without a fresh fix.
+  attempts to reconnect after 5 seconds without a fresh fix (without a valid sentence when relaying).
 - **Invalid position:** no new messages are generated until input data is valid again.
 - If the menu is missing, check `XPPython3Log.txt` in the X-Plane 12 root directory.
   For a busy port, stop the other server and select **Start server**.

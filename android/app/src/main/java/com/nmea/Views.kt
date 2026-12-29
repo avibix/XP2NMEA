@@ -100,6 +100,7 @@ class Dashboard(private val context: Context) {
     private val rmcTime = context.label(size = 13, mono = true)
     private val metrics = mutableListOf<TextView>()
     private val mock: TextView
+    private val external: TextView
     private val rate: TextView
     private val last: TextView
     private val connected: TextView
@@ -134,6 +135,7 @@ class Dashboard(private val context: Context) {
             divider(18 + spacing)
             put(Space(context), h = 4 + spacing)
             mock = detail("Mock location")
+            external = detail("External GPS · TCP")
             rate = detail("Update rate")
             last = detail("Last update")
             connected = detail("Connected")
@@ -143,7 +145,7 @@ class Dashboard(private val context: Context) {
     }
 
     internal fun render(s: Status, now: Long, address: String, problem: String?, units: List<Int>,
-                        mockHint: String, packet: Packet) {
+                        mockHint: String, packet: Packet, relay: RelayStatus?) {
         val delay = s.retryAt?.let { "  ·  ${maxOf(0, it - now + 999) / 1000}s" }.orEmpty()
         val state = if (s.connectedAt != null) "CONNECTED" else s.phase.label.uppercase()
         status.show("●  $state$delay", if (s.connectedAt != null) mint else if (s.active) amber else muted)
@@ -169,8 +171,10 @@ class Dashboard(private val context: Context) {
             f?.satellites?.toString()
         )
         metrics.forEachIndexed { i, view -> view.show(values[i] ?: MISSING, if (values[i] == null) muted else white) }
-        val mode = if (!s.active) mockHint else if (s.receiveOnly) "Receive only" else s.mock
+        val mode = if (!s.active) mockHint else if (s.receiveOnly && relay == null) "Receive only" else s.mock
         mock.show(mode, if (mode == "Publishing") mint else if (mode == "Receive only") amber else muted)
+        (external.parent as View).visibility = if (relay == null) View.GONE else View.VISIBLE
+        relay?.let { external.show(it.summary, if (it.clients > 0) mint else amber) }
         rate.show(s.rate?.let { format("%.1f Hz", it) } ?: MISSING)
         last.show(age(s.lastAt?.let { now - it }))
         connected.show(s.connectedAt?.let { duration(now - it) } ?: MISSING)
@@ -222,11 +226,11 @@ internal class DiagnosticsView(context: Context, private val monitor: ReceiverMo
                                toggleMonitor: () -> Unit, private val changed: () -> Unit) {
     val root = context.column().apply { pad(20, 4) }
     private val nav = root.put(context.row(), top = 8)
-    private val tabs = listOf("Overview", "Decode", "GNSS").mapIndexed { i, text ->
+    private val tabs = listOf("Overview", "Decode", "Android Output").mapIndexed { i, text ->
         nav.put(context.label(text, 14, bold = true).apply {
             gravity = Gravity.CENTER
             setOnClickListener { select(i); changed() }
-        }, 0, 48, 1f)
+        }, 0, 48, if (i == 2) 1.5f else 1f)
     }
     private val overview = root.put(context.column(), top = 12)
     private val decoded = root.put(context.column())
@@ -251,20 +255,35 @@ internal class DiagnosticsView(context: Context, private val monitor: ReceiverMo
         put(context.label("Original plugin units. Satellites and accuracy are simulated. --- means blank.", 13, muted))
         decodeInput(emptyMap()).map { InputSection(this, it.name) }
     }
+    private val relayFields = receiver.run {
+        section("EXTERNAL GPS · TCP")
+        listOf("Local address", "Server", "Clients", "Bytes sent").map { detail(it) }
+    }
     private val control = receiver.run {
-        section("ANDROID RECEIVER")
-        put(context.label("Optional: requests precise GPS while XP2NMEA is visible. No phone coordinates are stored or sent. Start before Connect to compare with mock GPS.", 14, muted))
+        section("SYSTEM LOCATION")
+        put(context.label("Compare the latest X-Plane fix with GPS and Fused updates. Times may differ. “Not mock” may show your real location. Monitoring needs precise location and stops in the background. TCP works without it.", 13, muted))
         put(context.label(size = 14, color = mint, bold = true).apply {
             gravity = Gravity.CENTER
             action(panel, border, toggleMonitor)
         }, h = 48, top = 12)
     }
-    private val receiverFields = listOf("Monitor", "GPS source", "Last GPS update", "Used / visible",
-        "Last GNSS status", "System NMEA lines", "Latest type", "Last system NMEA").map { receiver.detail(it) }
-    private val history = receiver.run {
-        put(context.label("These are Android callbacks, not X-Plane satellites. Values expire after 5 s. Monitoring stops when the app leaves the foreground.", 13, muted), top = 10)
-        section("RECEIVER EVENTS")
-        put(context.label(size = 13, mono = true))
+    private val comparison = OutputColumn("").rows().mapIndexed { i, (name, _) ->
+        if (i % 6 == 0) {
+            val header = receiver.put(context.row(), top = 14)
+            for (provider in listOf("X-Plane", "GPS", "Fused")) {
+                header.put(context.label(provider, 13, mint, bold = true), 0, 32, 1f).gravity = Gravity.CENTER
+            }
+        }
+        val block = receiver.put(context.column(), top = 4)
+        block.background = context.box(panel, 8)
+        block.put(context.label(name, 12, muted), top = 5).gravity = Gravity.CENTER
+        val row = block.put(context.row())
+        List(3) {
+            row.put(context.label(size = 12, mono = true), 0, weight = 1f).apply {
+                gravity = Gravity.CENTER
+                minimumHeight = context.dp(30)
+            }
+        }
     }
     private val fields = listOf("TCP / fix", "Last fix UTC", "Valid fixes", "Checksum / line errors",
         "Mock location", "GPS date (UTC)", "GPS satellites", "GPS altitude (MSL)", "GPS altitude (WGS84)",
@@ -284,9 +303,21 @@ internal class DiagnosticsView(context: Context, private val monitor: ReceiverMo
             return
         }
         if (selected == 2) {
+            val relay = session?.relayStatus.takeIf { s.active }
+            listOf(RELAY_ADDRESS, relay?.state ?: "Off", (relay?.clients ?: 0).toString(),
+                (relay?.bytes ?: 0).toString()).forEachIndexed { i, value -> relayFields[i].show(value) }
             control.show(if (monitor.active) "Stop monitoring" else "Start monitoring", mint)
-            monitor.rows().forEachIndexed { i, value -> receiverFields[i].show(value) }
-            history.show(monitor.events().ifEmpty { "No events yet" }, muted)
+            monitor.columns(s).forEachIndexed { column, output ->
+                output.rows().forEachIndexed { i, (_, value) ->
+                    val color = when (value) {
+                        null, MISSING, "Off" -> muted
+                        "Mock" -> mint
+                        "Not mock", "Denied", "Stale", "Disabled", "Unavailable" -> amber
+                        else -> white
+                    }
+                    comparison[i][column].show(value ?: MISSING, color)
+                }
+            }
             return
         }
         val log = session?.diagnostics()

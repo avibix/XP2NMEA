@@ -46,7 +46,8 @@ class StreamService : Service() {
         val app = applicationContext
         val session = Session(endpoint, prefs.getBoolean("retry", true),
             if (prefs.getBoolean("mock", true)) Gps(app, prefs.getBoolean("extended", true)) else null,
-            { app.hasNetworkPermission() }, SystemClock::elapsedRealtime)
+            { app.hasNetworkPermission() }, SystemClock::elapsedRealtime,
+            relayPort = if (prefs.getBoolean("relay", false)) RELAY_PORT else null)
         owned = session
         current = session
         try {
@@ -76,7 +77,12 @@ class StreamService : Service() {
     }
 
     private fun description(state: Status): String {
-        val mode = if (state.receiveOnly) "Receive only · ${state.mock}" else "GPS ${state.mock.lowercase()}"
+        val relay = owned?.relayStatus
+        val mode = when {
+            relay != null -> "NMEA ${relay.summary} · GPS ${state.mock}"
+            state.receiveOnly -> "Receive only · ${state.mock}"
+            else -> "GPS ${state.mock.lowercase()}"
+        }
         return "${state.phase.label}  ·  $mode"
     }
 
